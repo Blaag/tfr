@@ -312,7 +312,33 @@ await context.addInitScript(() => {
           ],
         });
         for (const event of events) this.message(event);
-        this.message({ type: "ready", protocol: 1, cursor: "700" });
+        const resumedEvents = window.__nextSnapshotEvents || (
+          localStorage.getItem("tfr.testColdWorldActivity") === "yes"
+            ? [{
+              type: "event",
+              protocol: 1,
+              cursor: "9000",
+              event: {
+                id: "cold-other-world-activity",
+                timestamp: new Date().toISOString(),
+                world: "quiet-world",
+                connection_generation: "1",
+                direction: "inbound",
+                kind: "raw_output",
+                text: "activity while the PWA was closed",
+                redacted: false,
+                text_truncated: false,
+              },
+            }]
+            : []
+        );
+        window.__nextSnapshotEvents = null;
+        for (const event of resumedEvents) this.message(event);
+        this.message({
+          type: "ready",
+          protocol: 1,
+          cursor: resumedEvents.at(-1)?.cursor || "700",
+        });
       });
     }
 
@@ -518,10 +544,10 @@ try {
   assert.equal(await page.locator("#command-input").getAttribute("spellcheck"), "true");
   assert.equal(await page.locator("#command-input").getAttribute("autocorrect"), "on");
   await page.evaluate(() => {
-    window.__fakeSocket.message({
+    window.__nextSnapshotEvents = [{
       type: "event",
       protocol: 1,
-      cursor: "activity-1",
+      cursor: "701",
       event: {
         id: "other-world-activity",
         timestamp: new Date().toISOString(),
@@ -533,7 +559,8 @@ try {
         redacted: false,
         text_truncated: false,
       },
-    });
+    }];
+    window.__fakeSocket.close();
   });
   await page.waitForFunction(() => document.querySelectorAll("#world-activity .unread").length === 1);
   assert.match(await page.locator("#world-activity").getAttribute("aria-label"), /1 unread message/);
@@ -836,11 +863,14 @@ try {
 
   await page.evaluate(() => {
     sessionStorage.setItem("tfr.updateDrafts", JSON.stringify([["dev-local", "restored update draft"]]));
+    localStorage.setItem("tfr.testColdWorldActivity", "yes");
   });
   await page.reload();
   await page.locator("#console:not([hidden])").waitFor();
   assert.equal(await page.locator("#command-input").inputValue(), "restored update draft");
   assert.equal(await page.evaluate(() => sessionStorage.getItem("tfr.updateDrafts")), null);
+  await page.waitForFunction(() => document.querySelectorAll("#world-activity .unread").length === 1);
+  assert.match(await page.locator("#world-activity").getAttribute("aria-label"), /1 unread message/);
 
   const unpairedContext = await browser.newContext({
     viewport: { width: 390, height: 844 },

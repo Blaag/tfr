@@ -77,6 +77,12 @@ import { swipeDirection } from "./swipe.mjs";
 import { installTextRunColors, textRunClassNames, validatedTextRuns } from "./text-runs.mjs";
 import { applyTheme, normalizeTheme } from "./themes.mjs";
 import { isTranscriptEvent } from "./transcript-events.mjs";
+import {
+  cursorIsAfter,
+  ensureWorldReadCursors,
+  parseWorldReadState,
+  serializeWorldReadState,
+} from "./world-read-state.mjs";
 
 const MAX_EVENTS_PER_WORLD = 2500;
 const MAX_RENDERED_EVENTS = 500;
@@ -97,8 +103,13 @@ const MIN_TEXT_SIZE = -2;
 const MAX_TEXT_SIZE = 4;
 const SCREEN_CLEAR_PULL_DISTANCE = 64;
 const SCREEN_CLEAR_STATE_KEY = "tfr.screenClearEffects";
+const WORLD_READ_STATE_KEY = "tfr.worldReadState";
 const storedScreenClearGateways = parseScreenClearState(readStorage(SCREEN_CLEAR_STATE_KEY));
 const storedGatewayId = readStorage("tfr.gatewayId");
+const storedWorldReadState = parseWorldReadState(
+  readStorage(WORLD_READ_STATE_KEY),
+  storedGatewayId,
+);
 
 const elements = {
   pairing: document.querySelector("#pairing"),
@@ -233,6 +244,9 @@ const state = {
   events: new Map(),
   eventIds: new Map(),
   unread: new Map(),
+  worldReadState: storedWorldReadState,
+  countSnapshotUnread: storedWorldReadState !== null,
+  worldReadPersistTimer: null,
   reading: new Map(),
   selectedWorld: readStorage("tfr.selectedWorld"),
   drafts: new Map(),
@@ -797,6 +811,37 @@ function safeRemove(key) {
   }
 }
 
+function persistWorldReadState() {
+  window.clearTimeout(state.worldReadPersistTimer);
+  state.worldReadPersistTimer = null;
+  const serialized = serializeWorldReadState(state.gatewayId, state.worldReadState);
+  if (serialized === null) {
+    safeRemove(WORLD_READ_STATE_KEY);
+    return;
+  }
+  safeStore(WORLD_READ_STATE_KEY, serialized);
+}
+
+function scheduleWorldReadStatePersistence() {
+  window.clearTimeout(state.worldReadPersistTimer);
+  state.worldReadPersistTimer = window.setTimeout(persistWorldReadState, 250);
+}
+
+function clearWorldReadState() {
+  window.clearTimeout(state.worldReadPersistTimer);
+  state.worldReadPersistTimer = null;
+  state.worldReadState = null;
+  state.countSnapshotUnread = false;
+  safeRemove(WORLD_READ_STATE_KEY);
+}
+
+function markWorldRead(world, cursor, { persist = false } = {}) {
+  if (!state.worldReadState || typeof world !== "string" || typeof cursor !== "string") return;
+  state.worldReadState.worlds.set(world, cursor);
+  if (persist) persistWorldReadState();
+  else scheduleWorldReadStatePersistence();
+}
+
 function readingState(world = state.selectedWorld) {
   if (!world) return { atLive: true, unseenLive: 0, scrollTop: 0 };
   let reading = state.reading.get(world);
@@ -1241,6 +1286,7 @@ function selectWorld(worldName, { focusInput = true } = {}) {
   state.selectedWorld = worldName;
   safeStore("tfr.selectedWorld", worldName);
   state.unread.set(worldName, 0);
+  markWorldRead(worldName, state.cursor, { persist: true });
   state.historyIndex = null;
   elements.commandInput.value = state.drafts.get(worldName) || "";
   updateWorldHeader();
@@ -1711,7 +1757,13 @@ function addEvent(message) {
     if (event.world === state.selectedWorld && !state.historyReset) showHistoryNotice("");
   }
   if (connection.ready) recordLiveHistoryEvent(world, event);
-  if (connection.ready) state.cursor = message.cursor;
+  if (connection.ready) {
+    state.cursor = message.cursor;
+    if (state.worldReadState && typeof message.cursor === "string") {
+      state.worldReadState.cursor = message.cursor;
+      scheduleWorldReadStatePersistence();
+    }
+  }
   if (!isTranscriptEvent(event)) return;
   if (!events) {
     events = [];
@@ -1738,7 +1790,17 @@ function addEvent(message) {
     if (world) world.state = event.connection_state;
   }
 
-  if (!connection.ready) return;
+  if (!connection.ready) {
+    const readCursor = state.worldReadState?.worlds.get(event.world);
+    if (
+      state.countSnapshotUnread
+      && event.world !== state.selectedWorld
+      && cursorIsAfter(message.cursor, readCursor)
+    ) {
+      state.unread.set(event.world, (state.unread.get(event.world) || 0) + 1);
+    }
+    return;
+  }
   const reading = readingState(event.world);
   if (event.combo && event.world !== state.selectedWorld) {
     event.combo.presented = true;
@@ -1751,6 +1813,7 @@ function addEvent(message) {
     renderWorlds();
     return;
   }
+  markWorldRead(event.world, message.cursor);
   if (evicted) updateHistoryNotice();
   if (connection.ready && !reading.atLive) {
     reading.unseenLive += 1;
@@ -1774,6 +1837,7 @@ function resetGatewayState() {
   state.screenClearCutoffs.clear();
   state.cursor = null;
   safeRemove("tfr.cursor");
+  clearWorldReadState();
 }
 
 function discardEventsBeforeSnapshotGap(world) {
@@ -1850,6 +1914,7 @@ function handleMessageBody(message) {
     if (message.history_reset || gatewayChanged) {
       resetGatewayState();
     }
+    state.countSnapshotUnread = state.worldReadState !== null;
     state.gatewayId = message.gateway_id;
     if (gatewayChanged || !(state.lastScreenClearEffects instanceof Map)) {
       state.lastScreenClearEffects = effectsForGateway(
@@ -1866,6 +1931,12 @@ function handleMessageBody(message) {
         : "Unknown";
     elements.pwaVersion.textContent = typeof buildVersion === "string" ? buildVersion : "Unknown";
     state.worlds = Array.isArray(message.worlds) ? message.worlds : [];
+    if (state.worldReadState) {
+      ensureWorldReadCursors(
+        state.worldReadState,
+        state.worlds.map((world) => world.world),
+      );
+    }
     state.effectDemos = validatedEffectDemos(message.effect_demos);
     state.screenClearConfig = validatedScreenClearConfig(message.screen_clear);
     state.speakingStreaksEnabled = message.speaking_streaks_enabled !== false;
@@ -1905,15 +1976,37 @@ function handleMessageBody(message) {
   }
   if (message.type === "cursor") {
     state.cursor = message.cursor;
+    if (state.worldReadState && typeof message.cursor === "string") {
+      state.worldReadState.cursor = message.cursor;
+      scheduleWorldReadStatePersistence();
+    }
     return;
   }
   if (message.type === "ready") {
     connection.markReady(connection.socket);
     state.cursor = message.cursor;
+    if (typeof message.cursor === "string") {
+      if (!state.worldReadState) {
+        state.worldReadState = {
+          cursor: message.cursor,
+          worlds: new Map(state.worlds.map((world) => [world.world, message.cursor])),
+        };
+      } else {
+        state.worldReadState.cursor = message.cursor;
+        ensureWorldReadCursors(
+          state.worldReadState,
+          state.worlds.map((world) => world.world),
+        );
+      }
+      markWorldRead(state.selectedWorld, message.cursor);
+      persistWorldReadState();
+    }
+    state.countSnapshotUnread = false;
     elements.pairing.hidden = true;
     elements.console.hidden = false;
     setConnection("Live", "online");
     updateWorldHeader();
+    renderWorlds();
     renderTranscript({ restorePosition: true });
     if (state.historyReset) {
       showHistoryNotice(
@@ -2223,6 +2316,7 @@ async function clearLocalData() {
     "tfr.drafts",
     "tfr.commandHistory",
     SCREEN_CLEAR_STATE_KEY,
+    WORLD_READ_STATE_KEY,
   ]) {
     safeRemove(key);
   }
@@ -3561,8 +3655,11 @@ document.addEventListener("visibilitychange", () => {
     scheduleViewportUpdate();
     resume();
     checkForApplicationUpdate();
+  } else {
+    persistWorldReadState();
   }
 });
+window.addEventListener("pagehide", persistWorldReadState);
 
 if ("serviceWorker" in navigator) {
   navigator.serviceWorker.addEventListener("controllerchange", () => {
