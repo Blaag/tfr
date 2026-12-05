@@ -3495,13 +3495,16 @@ class GatewayServer:
                     if desired
                     else [item for item in enabled if item != name]
                 )
+                preview = store.preview(
+                    "plugins.enabled", updated, scope="shared", target=None
+                )
                 if message.get("confirm") is not True:
                     result = {
                         "name": name,
                         "enabled": desired,
                         "revision": store.revision,
                         "requires_confirmation": True,
-                        "restart": "client-reload",
+                        "restart": preview["restart"],
                     }
                 else:
                     mutation = await asyncio.to_thread(
@@ -3527,6 +3530,9 @@ class GatewayServer:
                         "requires_confirmation": False,
                         "restart": mutation.restart,
                     }
+                    if mutation.restart == "gateway-restart":
+                        result["restarting"] = True
+                        restart_gateway = True
             elif message_type == "show_ui":
                 if not allow_admin or self.ui_store is None:
                     raise ValueError("UI inventory is unavailable")
