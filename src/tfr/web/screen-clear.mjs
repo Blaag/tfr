@@ -1,5 +1,5 @@
 const DEFAULT_EFFECTS = Object.freeze([
-  { name: "water_ripple", duration_ms: 2600, frames_per_second: 24 },
+  { name: "water_ripple", duration_ms: 3000, frames_per_second: 24 },
   { name: "doom_fire", duration_ms: 3200, frames_per_second: 24 },
   { name: "acid_rain", duration_ms: 3000, frames_per_second: 24 },
   { name: "film_burn", duration_ms: 4200, frames_per_second: 24 },
@@ -8,6 +8,8 @@ const DEFAULT_EFFECTS = Object.freeze([
   { name: "spotlight", duration_ms: 3600, frames_per_second: 24 },
   { name: "vortex", duration_ms: 3000, frames_per_second: 24 },
   { name: "water", duration_ms: 5000, frames_per_second: 30 },
+  { name: "neon_melt", duration_ms: 3000, frames_per_second: 24 },
+  { name: "wax_melt", duration_ms: 3800, frames_per_second: 24 },
 ]);
 
 const SUPPORTED_EFFECTS = new Set(DEFAULT_EFFECTS.map((effect) => effect.name));
@@ -128,6 +130,38 @@ function hash(seed, row, column, channel = 0) {
   value = Math.imul(value, 0x7feb352d) >>> 0;
   value ^= value >>> 15;
   return (value >>> 0) / 0xffffffff;
+}
+
+function heapPush(heap, item) {
+  heap.push(item);
+  let index = heap.length - 1;
+  while (index > 0) {
+    const parent = Math.floor((index - 1) / 2);
+    if (heap[parent][0] <= item[0]) break;
+    heap[index] = heap[parent];
+    index = parent;
+  }
+  heap[index] = item;
+}
+
+function heapPop(heap) {
+  if (!heap.length) return null;
+  const first = heap[0];
+  const last = heap.pop();
+  if (heap.length && last) {
+    let index = 0;
+    while (true) {
+      const left = index * 2 + 1;
+      const right = left + 1;
+      if (left >= heap.length) break;
+      const child = right < heap.length && heap[right][0] < heap[left][0] ? right : left;
+      if (heap[child][0] >= last[0]) break;
+      heap[index] = heap[child];
+      index = child;
+    }
+    heap[index] = last;
+  }
+  return first;
 }
 
 function graphemes(text) {
@@ -305,22 +339,84 @@ function spotlightFrame(context, snapshot, progress) {
   }
 }
 
+function waterRippleState(snapshot) {
+  return {
+    centerX: snapshot.width * (0.44 + hash(snapshot.seed, 71, 1) * 0.12),
+    centerY: snapshot.height * (0.42 + hash(snapshot.seed, 73, 2) * 0.16),
+    droplets: Array.from({ length: 18 }, (_, index) => ({
+      direction: (hash(snapshot.seed, index, 81) - 0.5) * 2,
+      distance: 20 + hash(snapshot.seed, index, 82) * snapshot.width * 0.22,
+      height: 18 + hash(snapshot.seed, index, 83) * snapshot.height * 0.24,
+      launch: 0.035 + hash(snapshot.seed, index, 80) * 0.06,
+    })),
+  };
+}
+
 function rippleFrame(context, snapshot, progress) {
-  const centerX = snapshot.width / 2;
-  const centerY = snapshot.height / 2;
-  const maximumRadius = Math.hypot(centerX, centerY) || 1;
+  const { centerX, centerY, droplets } = snapshot.effectState;
+  const maximumRadius = Math.max(
+    Math.hypot(centerX, centerY),
+    Math.hypot(snapshot.width - centerX, centerY),
+    Math.hypot(centerX, snapshot.height - centerY),
+    Math.hypot(snapshot.width - centerX, snapshot.height - centerY),
+  ) || 1;
   for (const [index, cell] of snapshot.cells.entries()) {
-    const radius = Math.hypot(cell.x + cell.width / 2 - centerX, cell.y + cell.height / 2 - centerY);
-    const activation = Math.min(0.64, radius / maximumRadius * 0.6 + hash(snapshot.seed, index, 0) * 0.025);
-    const local = Math.min(1, Math.max(0, (progress - activation) / (1 - activation)));
-    if (local >= 0.9) continue;
-    if (local <= 0) drawCell(context, cell);
-    else if (local < 0.12) drawCell(context, cell, { color: "#d7ffff", bold: true });
-    else if (local < 0.28) drawCell(context, cell, { color: "#87d7ff" });
-    else if (local < 0.45) drawCell(context, cell, { color: "#5fafff" });
-    else if (local < 0.62) drawCell(context, cell, { color: "#5f87d7" });
-    else if (local < 0.79) drawCell(context, cell, { color: "#5f5faf" });
-    else drawCell(context, cell, { color: "#30305f" });
+    const x = cell.x + cell.width / 2 - centerX;
+    const y = cell.y + cell.height / 2 - centerY;
+    const radius = Math.hypot(x, y);
+    const angle = Math.atan2(y, x);
+    const irregularity = 1
+      + Math.sin(angle * 3 + snapshot.seed * 0.17) * 0.055
+      + Math.sin(angle * 7 - snapshot.seed * 0.09) * 0.025;
+    const activation = Math.min(
+      0.64,
+      radius / maximumRadius * 0.58 * irregularity + (hash(snapshot.seed, index, 0) - 0.5) * 0.018,
+    );
+    const age = progress - activation;
+    if (age < 0) {
+      drawCell(context, cell);
+      continue;
+    }
+    if (age >= 0.3) continue;
+    const unitX = radius > 0 ? x / radius : 0;
+    const unitY = radius > 0 ? y / radius : 0;
+    if (age < 0.055) {
+      drawCell(context, cell, {
+        color: "#d7ffff",
+        bold: true,
+        x: cell.x + unitX * cell.width * 1.4,
+        y: cell.y + unitY * cell.height * 0.75 - cell.height * 0.35,
+      });
+    } else if (age < 0.115) {
+      drawCell(context, cell, {
+        text: hash(snapshot.seed, index, 8) > 0.62 ? "≈" : cell.text,
+        color: "#5fd7ff",
+        bold: true,
+        x: cell.x + Math.sin(progress * 34 + index * 0.31) * cell.width * 0.7,
+      });
+    } else if (age < 0.19) {
+      const pull = (age - 0.115) / 0.075;
+      drawCell(context, cell, {
+        color: "#5f87d7",
+        x: cell.x - unitX * cell.width * pull,
+        y: cell.y - unitY * cell.height * pull * 0.35,
+      });
+    } else {
+      drawCell(context, cell, { text: "·", color: "#30305f" });
+    }
+  }
+  const reference = snapshot.cells[0];
+  if (!reference || progress <= 0.035 || progress >= 0.5) return;
+  for (const droplet of droplets) {
+    const age = (progress - droplet.launch) / 0.42;
+    if (age < 0 || age > 1) continue;
+    drawCell(context, reference, {
+      text: age < 0.45 ? "•" : age < 0.75 ? "°" : "·",
+      color: age < 0.55 ? "#87d7ff" : "#5f87d7",
+      bold: age < 0.45,
+      x: centerX + droplet.direction * droplet.distance * age,
+      y: centerY - Math.sin(age * Math.PI) * droplet.height,
+    });
   }
 }
 
@@ -416,18 +512,47 @@ function acidRainState(snapshot, options) {
   }
 
   const collisions = drops.filter((drop) => drop.collisionRow !== null && drop.impact !== null);
+  const arrivals = new Map();
+  const frontier = [];
+  for (const drop of collisions) {
+    const key = `${drop.collisionRow}:${drop.column}`;
+    if (drop.impact < (arrivals.get(key) ?? Infinity)) {
+      arrivals.set(key, drop.impact);
+      heapPush(frontier, [drop.impact, drop.collisionRow, drop.column]);
+    }
+  }
+  const neighbors = [
+    [-1, -1], [-1, 0], [-1, 1],
+    [0, -1], [0, 1],
+    [1, -1], [1, 0], [1, 1],
+  ];
+  while (frontier.length) {
+    const [arrival, row, column] = heapPop(frontier);
+    if (arrival !== arrivals.get(`${row}:${column}`) || arrival >= 0.7) continue;
+    for (const [rowStep, columnStep] of neighbors) {
+      const nextRow = row + rowStep;
+      const nextColumn = column + columnStep;
+      if (nextRow < 0 || nextRow >= height || nextColumn < 0 || nextColumn >= width) continue;
+      const diagonal = rowStep !== 0 && columnStep !== 0;
+      const direction = rowStep > 0 ? 0.76 : rowStep < 0 ? 1.16 : 1;
+      const phase = snapshot.seed * 0.013 + nextRow * 0.73 + nextColumn * 0.29;
+      const coherent = 0.82 + 0.18 * (
+        Math.sin(phase) * 0.6 + Math.sin(phase * 0.47 + 1.7) * 0.4
+      );
+      const random = 0.9 + hash(snapshot.seed, nextRow, nextColumn, 71) * 0.2;
+      const candidate = arrival + (diagonal ? 0.041 : 0.032) * direction * coherent * random;
+      const key = `${nextRow}:${nextColumn}`;
+      if (candidate < (arrivals.get(key) ?? Infinity)) {
+        arrivals.set(key, candidate);
+        heapPush(frontier, [candidate, nextRow, nextColumn]);
+      }
+    }
+  }
   const impacts = new Map();
   for (const [index, position] of positions) {
     let impact;
     if (collisions.length > 0) {
-      impact = Math.min(...collisions.map((drop) => (
-        drop.impact
-        + (Math.abs(position.row - drop.collisionRow) * 1.5
-          + Math.abs(position.column - drop.column)) * 0.035
-        + (position.row === drop.collisionRow && position.column === drop.column
-          ? 0
-          : hash(snapshot.seed, index, 5) * 0.025)
-      )));
+      impact = arrivals.get(`${position.row}:${position.column}`) ?? 0.7;
     } else {
       impact = 0.045 + position.row / Math.max(1, height - 1) * 0.5
         + hash(snapshot.seed, index, 5) * 0.025;
@@ -435,6 +560,78 @@ function acidRainState(snapshot, options) {
     impacts.set(index, Math.min(0.7, impact));
   }
   return { cellWidth, cellHeight, height, drops, impacts, occupied, reference };
+}
+
+function meltingState(snapshot, style) {
+  return {
+    style,
+    cells: snapshot.cells.map((cell, index) => ({
+      activation: 0.02
+        + cell.y / Math.max(1, snapshot.height) * 0.1
+        + hash(snapshot.seed, index, 401) * 0.16,
+      lifetime: (style === "neon" ? 0.54 : 0.68) + hash(snapshot.seed, index, 402) * 0.12,
+      sway: hash(snapshot.seed, index, 403) < 0.33 ? -1 : hash(snapshot.seed, index, 403) > 0.67 ? 1 : 0,
+      droplet: hash(snapshot.seed, index, 404) < (style === "neon" ? 0.52 : 0.34),
+    })),
+  };
+}
+
+function drawStretchedCell(context, cell, { color, x, y, scaleY, opacity = 1 }) {
+  if (!["save", "restore", "translate", "scale"].every((name) => typeof context[name] === "function")) {
+    drawCell(context, cell, { color, x, y, opacity });
+    return;
+  }
+  context.save();
+  context.translate(x, y);
+  context.scale(1, scaleY);
+  drawCell(context, cell, { color, x: 0, y: 0, opacity });
+  context.restore();
+}
+
+function meltingFrame(context, snapshot, progress) {
+  const neon = snapshot.effectState.style === "neon";
+  const colors = neon
+    ? ["#ffffff", "#5fffff", "#ff5fff", "#5f00af"]
+    : ["#ffffd7", "#ffd75f", "#ff8700", "#875f00"];
+  for (const [index, cell] of snapshot.cells.entries()) {
+    const state = snapshot.effectState.cells[index];
+    const local = (progress - state.activation) / state.lifetime;
+    if (local <= 0) {
+      drawCell(context, cell);
+      continue;
+    }
+    if (local >= 1) continue;
+    if (local < 0.5) {
+      const stretch = 1 + Math.max(0, local - 0.12) * (neon ? 4.5 : 6.5);
+      drawStretchedCell(context, cell, {
+        color: colors[Math.min(2, Math.floor(local * 6))],
+        x: cell.x + state.sway * cell.width * local * 0.45,
+        y: cell.y + cell.height * local * 0.2,
+        scaleY: stretch,
+        opacity: Math.max(0.35, 1 - local * 0.75),
+      });
+      continue;
+    }
+    if (state.droplet && local < 0.86) {
+      const fall = ((local - 0.5) / 0.36) ** 2;
+      drawCell(context, cell, {
+        text: neon ? (fall < 0.5 ? "•" : "·") : "●",
+        color: colors[2],
+        x: cell.x + state.sway * cell.width * 1.4,
+        y: Math.min(snapshot.height - cell.height, cell.y + fall * snapshot.height),
+      });
+      continue;
+    }
+    if (local < 0.94) {
+      drawCell(context, cell, {
+        text: neon ? "~" : "_",
+        color: colors[3],
+        x: cell.x + state.sway * cell.width * 2,
+        y: snapshot.height - cell.height,
+        opacity: (0.94 - local) / 0.08,
+      });
+    }
+  }
 }
 
 function drawAcidRain(context, snapshot, progress, streakLength) {
@@ -627,12 +824,18 @@ function prepareEffectState(snapshot, effect) {
   if (effect.name === "acid_rain") return acidRainState(snapshot, effect.options);
   if (effect.name === "film_burn") return filmBurnState(snapshot, effect.options);
   if (effect.name === "spotlight") return spotlightState(snapshot, effect.options);
+  if (effect.name === "water_ripple") return waterRippleState(snapshot);
+  if (effect.name === "neon_melt") return meltingState(snapshot, "neon");
+  if (effect.name === "wax_melt") return meltingState(snapshot, "wax");
   return null;
 }
 
 export function renderScreenClearFrame(context, snapshot, effect, progress) {
   if (progress >= 1) return;
-  if (snapshot.effectState === null && ["acid_rain", "film_burn", "spotlight"].includes(effect.name)) {
+  if (
+    snapshot.effectState === null
+    && ["acid_rain", "film_burn", "spotlight", "water_ripple", "neon_melt", "wax_melt"].includes(effect.name)
+  ) {
     snapshot.effectState = prepareEffectState(snapshot, effect);
   }
   if (effect.name === "doom_fire") doomFireFrame(context, snapshot, progress);
@@ -643,6 +846,7 @@ export function renderScreenClearFrame(context, snapshot, effect, progress) {
   else if (effect.name === "spotlight") spotlightFrame(context, snapshot, progress);
   else if (effect.name === "vortex") vortexFrame(context, snapshot, progress, effect.options);
   else if (effect.name === "water") waterFrame(context, snapshot, progress, effect.options);
+  else if (["neon_melt", "wax_melt"].includes(effect.name)) meltingFrame(context, snapshot, progress);
   else rippleFrame(context, snapshot, progress);
 }
 

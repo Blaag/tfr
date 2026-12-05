@@ -27,6 +27,7 @@ const SHELL = [
   "/text-runs.mjs",
   "/themes.mjs",
   "/transcript-events.mjs",
+  "/world-read-state.mjs",
   "/styles.css",
   "/manifest.webmanifest",
   "/icon.svg",

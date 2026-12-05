@@ -718,7 +718,9 @@ def test_portable_screen_clear_config_exposes_supported_loaded_effects() -> None
 
 def test_portable_screen_clear_config_exposes_allowlisted_effect_options() -> None:
     runtime = FakeRuntime(EventHistory(EventBus(), {"alpha": 10}))
-    runtime.plugins._loaded_plugins.extend(["acid_rain", "sandstorm", "spotlight", "water"])
+    runtime.plugins._loaded_plugins.extend(
+        ["acid_rain", "sandstorm", "spotlight", "water", "neon_melt", "wax_melt"]
+    )
     runtime.plugins.config = {
         "acid_rain": {"density": 0.8, "streak_length": 7},
         "sandstorm": {"direction": "right-to-left", "gust_strength": 2},
@@ -750,6 +752,16 @@ def test_portable_screen_clear_config_exposes_allowlisted_effect_options() -> No
             "duration_ms": 5000,
             "frames_per_second": 30.0,
             "options": {"color_mode": "dynamic", "slosh_strength": 0.4},
+        },
+        {
+            "name": "neon_melt",
+            "duration_ms": 3000,
+            "frames_per_second": 24.0,
+        },
+        {
+            "name": "wax_melt",
+            "duration_ms": 3800,
+            "frames_per_second": 24.0,
         },
     ]
 

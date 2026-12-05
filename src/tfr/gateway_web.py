@@ -81,7 +81,7 @@ TAILSCALE_COMMAND_TIMEOUT_SECONDS = 10
 MAX_TAILSCALE_OUTPUT_BYTES = 1_048_576
 
 _PORTABLE_SCREEN_CLEAR_EFFECTS = {
-    "water_ripple": (2.6, 24.0),
+    "water_ripple": (3.0, 24.0),
     "doom_fire": (3.2, 24.0),
     "acid_rain": (3.0, 24.0),
     "film_burn": (4.2, 24.0),
@@ -90,6 +90,8 @@ _PORTABLE_SCREEN_CLEAR_EFFECTS = {
     "spotlight": (3.6, 24.0),
     "vortex": (2.8, 24.0),
     "water": (5.0, 30.0),
+    "neon_melt": (3.0, 24.0),
+    "wax_melt": (3.8, 24.0),
 }
 
 _PORTABLE_SCREEN_CLEAR_OPTIONS = {
@@ -178,6 +180,7 @@ _ASSETS = {
     "/text-runs.mjs": ("text-runs.mjs", "text/javascript; charset=utf-8"),
     "/themes.mjs": ("themes.mjs", "text/javascript; charset=utf-8"),
     "/transcript-events.mjs": ("transcript-events.mjs", "text/javascript; charset=utf-8"),
+    "/world-read-state.mjs": ("world-read-state.mjs", "text/javascript; charset=utf-8"),
     "/styles.css": ("styles.css", "text/css; charset=utf-8"),
     "/manifest.webmanifest": ("manifest.webmanifest", "application/manifest+json"),
     "/repair.html": ("repair.html", "text/html; charset=utf-8"),
@@ -1208,7 +1211,7 @@ class WebGatewayServer:
                     "/{asset:index.html|app.mjs|bootstrap.mjs|command.mjs|connection-lifecycle.mjs|"
                     "diagnostics.mjs|event-details.mjs|effects-lab.mjs|history-notice.mjs|linkify.mjs|motion.mjs|pairing.mjs|paste.mjs|performance-diagnostics.mjs|"
                     "presentation.mjs|push.mjs|scroll-restoration.mjs|screen-clear.mjs|screen-clear-state.mjs|service-worker.mjs|statistics.mjs|combo.mjs|swipe.mjs|text-runs.mjs|"
-                    "themes.mjs|transcript-events.mjs|styles.css|manifest.webmanifest|"
+                    "themes.mjs|transcript-events.mjs|world-read-state.mjs|styles.css|manifest.webmanifest|"
                     "repair.html|repair.css|repair.mjs|sw.js|icon.svg|icon-512.png|"
                     "apple-touch-icon.png}",
                     self._asset,

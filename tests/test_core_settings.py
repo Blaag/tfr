@@ -75,6 +75,13 @@ def test_ui_restart_metadata_and_speaker_editor_are_always_available() -> None:
     assert speaker_rules.form["editor"] == "speaker-rules"
 
 
+def test_plugin_enablement_restarts_gateway_owned_plugin_catalog() -> None:
+    descriptor = core_configuration_registry().get("plugins.enabled")
+
+    assert descriptor is not None
+    assert descriptor.restart is RestartRequirement.GATEWAY_RESTART
+
+
 def test_core_registry_is_unique_sorted_and_read_only_metadata() -> None:
     descriptors = core_setting_descriptors()
     registry = core_configuration_registry()
