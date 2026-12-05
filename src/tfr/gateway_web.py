@@ -81,7 +81,7 @@ TAILSCALE_COMMAND_TIMEOUT_SECONDS = 10
 MAX_TAILSCALE_OUTPUT_BYTES = 1_048_576
 
 _PORTABLE_SCREEN_CLEAR_EFFECTS = {
-    "water_ripple": (2.6, 24.0),
+    "water_ripple": (3.0, 24.0),
     "doom_fire": (3.2, 24.0),
     "acid_rain": (3.0, 24.0),
     "film_burn": (4.2, 24.0),
@@ -90,6 +90,8 @@ _PORTABLE_SCREEN_CLEAR_EFFECTS = {
     "spotlight": (3.6, 24.0),
     "vortex": (2.8, 24.0),
     "water": (5.0, 30.0),
+    "neon_melt": (3.0, 24.0),
+    "wax_melt": (3.8, 24.0),
 }
 
 _PORTABLE_SCREEN_CLEAR_OPTIONS = {
