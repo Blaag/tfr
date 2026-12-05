@@ -50,6 +50,8 @@ test("all bundled portable screen clear effects are accepted", () => {
     "spotlight",
     "vortex",
     "water",
+    "neon_melt",
+    "wax_melt",
   ];
 
   const config = validatedScreenClearConfig({
@@ -227,6 +229,64 @@ test("zero-density acid rain still clears without drawing drops", () => {
 
   assert.ok(calls.length > 0);
   assert.ok(calls.every(([text]) => text !== "•"));
+});
+
+test("water ripple renders an irregular crest, backwash, and seeded spray", () => {
+  const effect = validatedScreenClearConfig(null).effects.find(({ name }) => name === "water_ripple");
+  const cells = Array.from({ length: 24 }, (_, index) => ({
+    text: "X",
+    x: (index % 8) * 12,
+    y: Math.floor(index / 8) * 18,
+    width: 10,
+    height: 16,
+    color: "#ffffff",
+    fontFamily: "monospace",
+    fontSize: "14px",
+    fontStyle: "normal",
+    fontWeight: "400",
+  }));
+  const snapshot = { cells, width: 120, height: 80, seed: 31, effectState: null };
+  const calls = [];
+  const context = { fillStyle: "", font: "", fillText: (...arguments_) => calls.push(arguments_) };
+
+  for (const progress of [0.08, 0.16, 0.24, 0.34]) {
+    renderScreenClearFrame(context, snapshot, effect, progress);
+  }
+
+  assert.ok(calls.some(([text]) => ["•", "°", "·"].includes(text)), "spray is visible");
+  assert.ok(calls.some(([text]) => text === "≈"), "the crest distorts glyphs");
+  assert.ok(new Set(calls.map(([, x, y]) => `${x}:${y}`)).size > cells.length, "cells are displaced");
+});
+
+test("neon and wax melts use distinct bounded liquefaction", () => {
+  const effects = validatedScreenClearConfig(null).effects;
+  const cell = {
+    text: "M",
+    x: 20,
+    y: 20,
+    width: 10,
+    height: 18,
+    color: "#ffffff",
+    fontFamily: "monospace",
+    fontSize: "14px",
+    fontStyle: "normal",
+    fontWeight: "400",
+  };
+  const frames = (name) => {
+    const calls = [];
+    const context = { fillStyle: "", font: "", fillText: (...arguments_) => calls.push([context.fillStyle, ...arguments_]) };
+    const snapshot = { cells: [cell], width: 100, height: 100, seed: 17, effectState: null };
+    for (const progress of [0.2, 0.4, 0.6, 0.8]) {
+      renderScreenClearFrame(context, snapshot, effects.find((effect) => effect.name === name), progress);
+    }
+    return calls;
+  };
+
+  const neon = frames("neon_melt");
+  const wax = frames("wax_melt");
+  assert.notDeepEqual(neon, wax);
+  assert.ok(neon.some(([color]) => ["#5fffff", "#ff5fff", "#5f00af"].includes(color)));
+  assert.ok(wax.some(([color]) => ["#ffd75f", "#ff8700", "#875f00"].includes(color)));
 });
 
 test("cycle selection advances without repeating the previous effect", () => {
