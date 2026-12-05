@@ -34,7 +34,7 @@ build = [
 ]
 dev = [
     "bandit==1.9.4",
-    "filelock>=4.2.10",
+    "filelock>=4.3.0",
     "pip-audit==2.10.1",
     "pytest>=9.2.0",
     "pytest-asyncio>=1.5.0",
