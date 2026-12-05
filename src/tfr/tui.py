@@ -4333,7 +4333,12 @@ class TfrTui:
                         alias,
                         f"Plugin {parameters[1]} is now "
                         f"{'enabled' if action == 'enable' else 'disabled'} at revision "
-                        f"{result.get('revision')}; reload clients to converge.",
+                        f"{result.get('revision')}; "
+                        + (
+                            "Gateway restart requested automatically; reconnecting."
+                            if result.get("restarting") is True
+                            else "reload clients to converge."
+                        ),
                     )
                 return
         except (ConnectionError, OSError, RuntimeError, ValueError) as exc:

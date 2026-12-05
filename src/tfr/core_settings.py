@@ -531,7 +531,7 @@ def core_setting_descriptors() -> tuple[SettingDescriptor, ...]:
             [],
             SettingScope.SHARED,
             GATEWAY_AND_UI,
-            restart=RestartRequirement.CLIENT_RELOAD,
+            restart=RestartRequirement.GATEWAY_RESTART,
         ),
         _setting(
             "plugins.config",
