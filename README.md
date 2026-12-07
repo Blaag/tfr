@@ -1044,6 +1044,15 @@ active in the connector process, and attached UIs reconnect automatically.
 Applying a migration that requires a Gateway restart performs that restart
 automatically after acknowledging the atomic commit.
 
+To remove a Gateway-managed world, preview with `tfr config remove-world NAME`
+and add `--apply` to confirm, or choose **Browse categories › Worlds › Remove
+world** in `/config`. A world used by an agent must be reassigned before it can
+be removed. The Gateway restarts, disconnects the removed world, and keeps the
+other world connections and existing logs and recall data. Run `/reload` in an
+attached terminal UI to refresh its world list. If you remove the last world,
+the configuration CLI remains available; the terminal UI needs a configured
+world to attach.
+
 In TFR, `/help` opens a concise topic index rather than a complete command wall.
 Use `/help TOPIC` to browse relevant commands or `/help COMMAND` for exact usage,
 examples, scope, availability, and related commands. `/config help` and

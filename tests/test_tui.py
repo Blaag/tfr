@@ -1012,6 +1012,36 @@ async def test_single_setting_category_opens_directly_and_returns_to_category() 
     assert all(call.kwargs["title"] != "Ui" for call in tui._settings_choice.await_args_list)
 
 
+@pytest.mark.parametrize("confirm", [False, True])
+async def test_settings_remove_world_requires_confirmation(confirm: bool) -> None:
+    tui = make_tui()
+    preview = {"revision": 7, "agents": [], "state": "connected", "remaining_worlds": 1}
+    remove = AsyncMock(side_effect=[preview, {**preview, "revision": 8}])
+    tui.service_runtime = SimpleNamespace(
+        config_list=AsyncMock(
+            return_value=[{"key": "worlds.*.host", "type": "string", "scope": "world"}]
+        ),
+        config_world_remove=remove,
+    )
+    tui._settings_choice = AsyncMock(
+        side_effect=["browse", "Worlds", "__remove_world__", "alpha", None, None, None]
+    )
+    tui._settings_confirm = AsyncMock(return_value=confirm)
+    tui.add_command_report = Mock()
+
+    await tui._open_settings_menu("alpha")
+
+    assert ("__remove_world__", "Remove world") in tui._settings_choice.await_args_list[2].kwargs[
+        "values"
+    ]
+    assert "alpha (connected)" in tui._settings_confirm.await_args.kwargs["text"]
+    assert remove.await_args_list[0].args == ("alpha",)
+    assert remove.await_count == (2 if confirm else 1)
+    if confirm:
+        remove.assert_awaited_with("alpha", expected_revision=7)
+        assert "Removed alpha at revision 8" in tui.add_command_report.call_args.args[2]
+
+
 async def test_plugins_enabled_uses_discovered_checkbox_manager() -> None:
     tui = make_tui()
     runtime = SimpleNamespace(

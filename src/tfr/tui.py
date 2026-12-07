@@ -427,6 +427,10 @@ class ServiceRuntime(Protocol):
 
     async def config_ui_profiles(self) -> dict[str, object]: ...
 
+    async def config_world_remove(
+        self, world: str, *, expected_revision: int | None = None
+    ) -> dict[str, object]: ...
+
     async def config_ui_profile_claim(
         self, profile_id: str, *, confirm: bool
     ) -> dict[str, object]: ...
@@ -6163,6 +6167,50 @@ class TfrTui:
             old_value=current,
         )
 
+    async def _remove_world_from_settings(self, alias: str) -> bool:
+        runtime = self.service_runtime
+        if runtime is None:
+            return False
+        world = await self._settings_choice(
+            title="Remove world",
+            text="Choose a configured world to remove.",
+            values=[(name, name) for name in sorted(self.aliases, key=str.casefold)],
+        )
+        if world is None:
+            return False
+        preview = await runtime.config_world_remove(world)
+        agents = preview.get("agents")
+        if isinstance(agents, list) and agents:
+            await self._settings_message(
+                title="Cannot remove world",
+                text=f"{world} is used by agents: {', '.join(agents)}.",
+            )
+            return False
+        last_world = ""
+        if preview["remaining_worlds"] == 0:
+            last_world = "\nThe terminal UI requires a configured world to reconnect."
+        if not await self._settings_confirm(
+            title="Remove world",
+            text=(
+                f"Remove {world} ({preview['state']})? The Gateway will restart.\n"
+                "Existing logs and recall data are kept."
+                f"{last_world}"
+            ),
+        ):
+            return False
+        result = await runtime.config_world_remove(
+            world, expected_revision=int(str(preview["revision"]))
+        )
+        next_step = "Use /reload after the Gateway restarts to refresh the world list."
+        if result["remaining_worlds"] == 0:
+            next_step = "The Gateway is restarting with no configured worlds."
+        self.add_command_report(
+            alias,
+            "/config",
+            f"Removed {world} at revision {result['revision']}. {next_step}",
+        )
+        return True
+
     async def _open_settings_menu(self, alias: str) -> None:
         if self.service_runtime is None:
             self.add_notice(alias, "Settings are available only in an attached UI")
@@ -6277,7 +6325,12 @@ class TfrTui:
                     break
                 last_category = category
                 choices = [item for item in settings if setting_category(item) == category]
-                if len(choices) == 1:
+                world_actions = (
+                    [("__remove_world__", "Remove world")]
+                    if category == "Worlds" and hasattr(self.service_runtime, "config_world_remove")
+                    else []
+                )
+                if len(choices) == 1 and not world_actions:
                     key = str(choices[0]["key"])
                     last_setting[category] = key
                     await self._open_setting_editor(alias, choices[0])
@@ -6289,6 +6342,7 @@ class TfrTui:
                         values=[
                             (str(item["key"]), setting_label(str(item["key"]))) for item in choices
                         ]
+                        + world_actions
                         + (
                             [
                                 ("__test_notifications__", "Send test notification"),
@@ -6301,6 +6355,10 @@ class TfrTui:
                     )
                     if key is None:
                         break
+                    if key == "__remove_world__":
+                        if await self._remove_world_from_settings(alias):
+                            return
+                        continue
                     if key == "__test_notifications__":
                         await self._test_notification()
                         continue

@@ -170,6 +170,14 @@ class ReplayBuffer:
     def frames(self, world: str) -> tuple[BufferedFrame, ...]:
         return tuple(self._frames.get(world, ()))
 
+    def discard_world(self, world: str) -> None:
+        self._frames.pop(world, None)
+        self._total_bytes -= self._world_bytes.pop(world, 0)
+        self._next_sequence.pop(world, None)
+        for notice in self.overflow_notices():
+            if notice.world == world:
+                del self._notices[notice.notice_id]
+
     def acknowledge(self, world: str, sequence: int) -> None:
         latest = self._next_sequence.get(world, 1) - 1
         if sequence > latest:
@@ -812,25 +820,6 @@ class WorldConnectorServer:
             if not isinstance(worlds, dict):
                 await self._write(writer, {"type": "rejected", "reason": "configuration"})
                 return
-            if self._world_configuration is None:
-                try:
-                    self._configure_worlds(worlds)
-                except (TypeError, ValueError):
-                    await self._write(
-                        writer,
-                        {"type": "rejected", "reason": "configuration"},
-                    )
-                    return
-            elif worlds != self._world_configuration:
-                await self._write(
-                    writer,
-                    {
-                        "type": "rejected",
-                        "reason": "configuration",
-                        "build_id": self.build_id,
-                    },
-                )
-                return
             async with self._gateway_lock:
                 if self._gateway_writer is not None:
                     await self._write(
@@ -838,6 +827,34 @@ class WorldConnectorServer:
                         {"type": "rejected", "reason": "already_attached"},
                     )
                     return
+                if self._world_configuration is None:
+                    try:
+                        self._configure_worlds(worlds)
+                    except (TypeError, ValueError):
+                        await self._write(writer, {"type": "rejected", "reason": "configuration"})
+                        return
+                elif worlds != self._world_configuration:
+                    if not all(
+                        name in self._world_configuration
+                        and value == self._world_configuration[name]
+                        for name, value in worlds.items()
+                    ):
+                        await self._write(
+                            writer,
+                            {
+                                "type": "rejected",
+                                "reason": "configuration",
+                                "build_id": self.build_id,
+                            },
+                        )
+                        return
+                    # A removal needs no new connector or change to the surviving sockets.
+                    for name in self._world_configuration.keys() - worlds.keys():
+                        await self._worlds[name].stop()
+                        del self._worlds[name]
+                        self.replay.discard_world(name)
+                        self._acknowledgements.pop(name, None)
+                    self._world_configuration = worlds
                 self._gateway_writer = writer
                 self._detached.clear()
                 self._lease.attach(now=time.monotonic())

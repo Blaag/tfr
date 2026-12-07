@@ -751,6 +751,7 @@ class GatewayRuntime:
             f"worlds.{name}.login.password"
             for name, world in source_bundle.worlds.worlds.items()
             if world.login is not None
+            and (legacy_precedence or name in bundle.worlds.worlds)
             and not gateway_configuration.get(f"worlds.{name}.login.password", scope="secret")[0]
         }
         if missing_login_keys:
@@ -3202,6 +3203,36 @@ class GatewayServer:
                     if result.get("restart") == "gateway-restart":
                         result["restarting"] = True
                         restart_gateway = True
+            elif message_type == "config_world_remove":
+                if not configuration_admin:
+                    raise ValueError("removing a world requires owner/admin access")
+                if set(message) != {
+                    "type",
+                    "protocol",
+                    "request_id",
+                    "world",
+                    "expected_revision",
+                    "confirm",
+                }:
+                    raise ValueError("config_world_remove has invalid fields")
+                world = message.get("world")
+                expected = message.get("expected_revision")
+                confirm = message.get("confirm")
+                if (
+                    not isinstance(world, str)
+                    or not world
+                    or not isinstance(confirm, bool)
+                    or (confirm and type(expected) is not int)
+                    or (not confirm and expected is not None)
+                ):
+                    raise ValueError("world removal options are invalid")
+                actor = self.ui_store.get(ui_id) if self.ui_store and ui_id else None
+                result = self._remove_configured_world(
+                    world,
+                    expected_revision=expected,
+                    actor_ui_id=str(ui_id) if ui_id else "local-admin",
+                    actor_ui_name=actor.display_name if actor else "Local administrator",
+                )
             elif message_type == "config_ui_profiles":
                 transfer = self.configuration_transfer
                 if transfer is None or not configuration_admin:
@@ -3689,7 +3720,12 @@ class GatewayServer:
         }
         if result is not None:
             acknowledgement["result"] = result
-        await write_message(writer, acknowledgement, lock=write_lock)
+        try:
+            await write_message(writer, acknowledgement, lock=write_lock)
+        finally:
+            if message_type == "config_world_remove" and result and result.get("restarting"):
+                # Once committed, restart even if the requesting UI has disconnected.
+                self._application_restart.set()
         if message_type.startswith("config"):
             current_revision = (
                 configuration_store.revision if configuration_store is not None else None
@@ -3730,6 +3766,58 @@ class GatewayServer:
             self._update_task = asyncio.create_task(
                 self._coordinate_update(), name="tfr-gateway-coordinated-update"
             )
+
+    def _remove_configured_world(
+        self,
+        world: str,
+        *,
+        expected_revision: int | None,
+        actor_ui_id: str,
+        actor_ui_name: str,
+    ) -> dict[str, Any]:
+        store = self.runtime.gateway_configuration
+        base = self.runtime.base_configuration_bundle
+        if store is None or base is None:
+            raise ValueError("Gateway world configuration is unavailable")
+        document = store.document
+        if expected_revision is not None and expected_revision != document.revision:
+            raise ValueError("configuration changed since preview; preview world removal again")
+        if world in base.worlds.worlds:
+            raise ValueError(f"world {world!r} comes from legacy configuration; migrate it first")
+        if world not in document.worlds:
+            raise ValueError(f"unknown configured world {world!r}")
+
+        effective = apply_gateway_configuration(base, document)
+        agents = sorted(
+            name for name, agent in effective.agents.agents.items() if agent.world == world
+        )
+        session = self.runtime.manager.sessions.get(world)
+        result = {
+            "world": world,
+            "revision": document.revision,
+            "state": session.state.value if session is not None else "stopped",
+            "agents": agents,
+            "remaining_worlds": len(effective.worlds.worlds) - 1,
+            "restart": "gateway-restart",
+            "requires_confirmation": expected_revision is None,
+        }
+        if expected_revision is None:
+            return result
+        if agents:
+            raise ValueError(f"world {world!r} is used by agents: {', '.join(agents)}")
+
+        del document.worlds[world]
+        document.secret_references.pop(f"worlds.{world}.login.password", None)
+        apply_gateway_configuration(base, document)
+        mutation = store.replace_document(
+            document,
+            expected_revision=expected_revision,
+            actor_ui_id=actor_ui_id,
+            actor_ui_name=actor_ui_name,
+            operation="remove-world",
+            restart="gateway-restart",
+        )
+        return {**result, "revision": mutation.revision, "restarting": True}
 
     async def _broadcast_ui_settings(self) -> None:
         settings = self.runtime.shared_ui_settings()
@@ -4347,8 +4435,12 @@ async def run_gateway(
                     file=sys.stderr,
                     flush=True,
                 )
-    if migration_source is not None and not any(
-        section for _scope, _target, section in startup_store._sections(startup_document)
+    if (
+        migration_source is not None
+        and startup_document.revision == 0
+        and not any(
+            section for _scope, _target, section in startup_store._sections(startup_document)
+        )
     ):
         # Phase-9 compatibility performs a one-time import, not a legacy
         # precedence overlay. From this commit onward the managed document is

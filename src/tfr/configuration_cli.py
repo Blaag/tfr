@@ -51,6 +51,10 @@ def build_config_parser() -> argparse.ArgumentParser:
     reset_parser.add_argument("--apply", action="store_true", help="persist the reset")
     _target_arguments(reset_parser)
 
+    remove_world = commands.add_parser("remove-world", help="preview or remove a configured world")
+    remove_world.add_argument("world", metavar="NAME")
+    remove_world.add_argument("--apply", action="store_true", help="confirm the removal")
+
     commands.add_parser("status", help="show configuration convergence status")
     changes = commands.add_parser("changes", help="show recent changes")
     changes.add_argument("--limit", type=int, default=50)
@@ -141,6 +145,7 @@ async def _connect(args: argparse.Namespace) -> GatewayClient:
             auth_token=token,
             tls_context=create_gateway_client_tls_context(profile.tls_ca),
             server_hostname=profile.tls_server_name,
+            allow_empty_worlds=True,
         )
     from tfr.gateway import default_gateway_socket
 
@@ -225,6 +230,13 @@ async def _run(args: argparse.Namespace) -> dict[str, Any]:
                 expected_revision=int(status["revision"]), confirm=args.apply
             )
             return {"action": "rollback-import", "applied": args.apply, **result}
+        if args.action == "remove-world":
+            result = await client.config_world_remove(args.world)
+            if args.apply:
+                result = await client.config_world_remove(
+                    args.world, expected_revision=int(result["revision"])
+                )
+            return {"action": "remove-world", "applied": args.apply, **result}
         if args.action == "ui-profiles":
             return {"action": "ui-profiles", **await client.config_ui_profiles()}
         if args.action == "remove-ui-profile":
@@ -377,6 +389,22 @@ def _human_output(result: dict[str, Any]) -> str:
             lines.append(f"  {change.get('key')} = {value} [{change.get('scope')}{target}]")
         if result.get("applied"):
             lines.append(f"Revision: {result.get('revision')}")
+        return "\n".join(lines)
+    if action == "remove-world":
+        world = result["world"]
+        if result["applied"]:
+            status = "The Gateway is restarting; reload attached terminal UIs."
+            if result["remaining_worlds"] == 0:
+                status = "The Gateway is restarting with no configured worlds."
+            return f"Removed {world!r} at revision {result['revision']}. {status}"
+        lines = [f"World: {world} ({result['state']})"]
+        if result["agents"]:
+            lines.append(f"Removal blocked by agents: {', '.join(result['agents'])}")
+        else:
+            lines.append("Preview only; add --apply to remove and restart the Gateway.")
+            if result["remaining_worlds"] == 0:
+                lines.append("This is the last configured world.")
+        lines.append("Existing logs and recall data are kept.")
         return "\n".join(lines)
     if action == "export":
         warning = (

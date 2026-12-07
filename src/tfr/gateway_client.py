@@ -689,6 +689,7 @@ class GatewayClient:
         gateway_id: UUID | None = None,
         after_cursor: int | None = None,
         ui_registration: UiRegistration | None = None,
+        allow_empty_worlds: bool = False,
     ) -> GatewayClient:
         host, port = validate_tcp_endpoint(host, port)
         validate_gateway_token(auth_token)
@@ -715,6 +716,7 @@ class GatewayClient:
             after_cursor=after_cursor,
             auth_token=auth_token,
             ui_registration=ui_registration,
+            allow_empty_worlds=allow_empty_worlds,
         )
 
         async def reconnect_factory(gateway: UUID, cursor: int) -> GatewayClient:
@@ -729,6 +731,7 @@ class GatewayClient:
                 gateway_id=gateway,
                 after_cursor=cursor,
                 ui_registration=ui_registration,
+                allow_empty_worlds=allow_empty_worlds,
             )
 
         client._reconnect_factory = reconnect_factory
@@ -1508,6 +1511,24 @@ class GatewayClient:
         )
         if result is None or not isinstance(result, dict):
             raise GatewayProtocolError("Gateway returned invalid configuration import rollback")
+        return result
+
+    async def config_world_remove(
+        self, world: str, *, expected_revision: int | None = None
+    ) -> dict[str, object]:
+        request_id = uuid4()
+        result = await self._request(
+            {
+                "type": "config_world_remove",
+                "request_id": str(request_id),
+                "world": world,
+                "expected_revision": expected_revision,
+                "confirm": expected_revision is not None,
+            },
+            request_id,
+        )
+        if result is None:
+            raise GatewayProtocolError("Gateway returned invalid world removal")
         return result
 
     async def config_ui_profiles(self) -> dict[str, object]:
@@ -2591,6 +2612,11 @@ class GatewayUiRuntime:
             self._restart_expected = False
             self._restart_phase = "idle"
         return result
+
+    async def config_world_remove(
+        self, world: str, *, expected_revision: int | None = None
+    ) -> dict[str, object]:
+        return await self.client.config_world_remove(world, expected_revision=expected_revision)
 
     async def config_ui_profiles(self) -> dict[str, object]:
         return await self.client.config_ui_profiles()
