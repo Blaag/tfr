@@ -796,6 +796,64 @@ async def test_world_socket_survives_gateway_client_replacement(tmp_path: Path) 
         await world_server.wait_closed()
 
 
+async def test_connector_reattach_closes_only_removed_world(tmp_path: Path) -> None:
+    import asyncio
+
+    connected: asyncio.Queue[asyncio.Event] = asyncio.Queue()
+
+    async def accept_world(reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
+        closed = asyncio.Event()
+        connected.put_nowait(closed)
+        try:
+            await reader.read()
+        finally:
+            writer.close()
+            await writer.wait_closed()
+            closed.set()
+
+    world_server = await asyncio.start_server(accept_world, "127.0.0.1", 0)
+    settings = {
+        "host": "127.0.0.1",
+        "port": world_server.sockets[0].getsockname()[1],
+        "reconnect": True,
+    }
+    path = _socket_path(tmp_path)
+    server = WorldConnectorServer(path, build_id="a" * 64, grace_seconds=5)
+    await server.start()
+    first = WorldConnectorClient(
+        path, build_id="a" * 64, worlds={"keep": settings, "drop": settings}
+    )
+    second = WorldConnectorClient(path, build_id="a" * 64, worlds={"keep": settings})
+    third = WorldConnectorClient(path, build_id="a" * 64)
+    try:
+        await first.connect()
+        await first.start_world("keep")
+        kept = await asyncio.wait_for(connected.get(), timeout=2)
+        await first.start_world("drop")
+        removed = await asyncio.wait_for(connected.get(), timeout=2)
+        await first.close()
+        await server.wait_detached()
+
+        await second.connect()
+        await asyncio.wait_for(removed.wait(), timeout=2)
+        assert not kept.is_set()
+        assert (await asyncio.wait_for(second.receive(), timeout=2))["world"] == "keep"
+        assert not server.replay.frames("drop")
+        assert connected.empty()
+
+        await second.close()
+        await server.wait_detached()
+        await third.connect()
+        await asyncio.wait_for(kept.wait(), timeout=2)
+    finally:
+        await first.close()
+        await second.close()
+        await third.close()
+        await server.stop()
+        world_server.close()
+        await world_server.wait_closed()
+
+
 async def test_idle_command_continues_while_gateway_is_detached(tmp_path: Path) -> None:
     import asyncio
 
@@ -1045,8 +1103,11 @@ async def test_tfr_gateway_supervisor_restarts_app_without_world_reconnect(
 ) -> None:
     import asyncio
 
+    from tfr.gateway_client import GatewayClient
+
     connections = 0
     connected = asyncio.Event()
+    disconnected = asyncio.Event()
 
     async def accept_world(reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
         nonlocal connections
@@ -1057,6 +1118,7 @@ async def test_tfr_gateway_supervisor_restarts_app_without_world_reconnect(
         finally:
             writer.close()
             await writer.wait_closed()
+            disconnected.set()
 
     world_server = await asyncio.start_server(accept_world, "127.0.0.1", 0)
     port = world_server.sockets[0].getsockname()[1]
@@ -1071,6 +1133,7 @@ async def test_tfr_gateway_supervisor_restarts_app_without_world_reconnect(
                         "port": port,
                         "reconnect": False,
                         "autoconnect": True,
+                        "login": {"character": "tester", "password": "fixture-password"},
                     }
                 },
             }
@@ -1086,6 +1149,7 @@ async def test_tfr_gateway_supervisor_restarts_app_without_world_reconnect(
                 "agents_file": "agents.jsonc",
                 "logging": {"enabled": False},
                 "updates": {"enabled": False},
+                "managed_settings": {"state_directory": str(tmp_path / "state")},
             }
         ),
         encoding="utf-8",
@@ -1167,6 +1231,53 @@ async def test_tfr_gateway_supervisor_restarts_app_without_world_reconnect(
         else:
             raise AssertionError("gateway supervisor did not restart its application")
         assert connections == 1
+
+        async def remove_world(*options: str) -> dict:
+            cli = await asyncio.create_subprocess_exec(
+                sys.executable,
+                "-I",
+                "-m",
+                "tfr",
+                "config",
+                "remove-world",
+                "alpha",
+                "--json",
+                "--socket",
+                str(gateway_socket),
+                *options,
+                stdout=asyncio.subprocess.PIPE,
+                stderr=asyncio.subprocess.PIPE,
+            )
+            stdout, stderr = await asyncio.wait_for(cli.communicate(), timeout=10)
+            assert cli.returncode == 0, (stdout, stderr)
+            return json.loads(stdout)
+
+        preview = await remove_world()
+        assert preview["requires_confirmation"] is True
+        assert preview["state"] == "connected"
+        assert preview["remaining_worlds"] == 0
+        assert not disconnected.is_set()
+        applied = await remove_world("--apply")
+        assert applied["restarting"] is True
+        assert applied["revision"] == preview["revision"] + 1
+        await asyncio.wait_for(disconnected.wait(), timeout=10)
+        for _attempt in range(100):
+            try:
+                client = await GatewayClient.connect(gateway_socket, allow_empty_worlds=True)
+            except (ConnectionError, OSError):
+                await asyncio.sleep(0.05)
+                continue
+            try:
+                assert not client.sessions
+            finally:
+                await client.stop()
+            break
+        else:
+            raise AssertionError("Gateway did not return after removing its last world")
+        assert connections == 1
+        document = json.loads((tmp_path / "state" / "gateway-configuration.json").read_text())
+        assert "alpha" not in document["worlds"]
+        assert "worlds.alpha.login.password" not in document["secret_references"]
     finally:
         if process.poll() is None:
             process.terminate()
