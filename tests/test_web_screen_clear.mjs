@@ -304,9 +304,13 @@ test("random selection avoids an immediate repeat when alternatives exist", () =
 });
 
 test("clear cutoff hides old events without deleting them", () => {
-  const events = [{ id: "one" }, { id: "two" }, { id: "three" }];
+  const oldEvent = { cursor: "9007199254740992" };
+  const cutoff = { cursor: "9007199254740993" };
+  const newEvent = { cursor: "9007199254740994" };
+  const events = [oldEvent, cutoff, newEvent];
 
-  assert.deepEqual(eventsAfterClearCutoff(events, "two"), [{ id: "three" }]);
+  assert.deepEqual(eventsAfterClearCutoff(events, cutoff.cursor), [newEvent]);
+  assert.deepEqual(eventsAfterClearCutoff([oldEvent, newEvent], cutoff.cursor), [newEvent]);
   assert.equal(eventsAfterClearCutoff(events, null), events);
 });
 

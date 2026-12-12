@@ -3,10 +3,27 @@ import test from "node:test";
 
 import {
   effectsForGateway,
+  parseScreenClearCutoffs,
   parseScreenClearState,
   recordScreenClearEffect,
+  serializeScreenClearCutoffs,
   serializeScreenClearState,
 } from "../src/tfr/web/screen-clear-state.mjs";
+
+test("restores valid clear cursors only for the matching Gateway", () => {
+  const raw = serializeScreenClearCutoffs("gateway-one", new Map([
+    ["glob", "9007199254740993"],
+    ["alien", "10"],
+    ["bad", "invalid"],
+  ]));
+
+  assert.deepEqual([...parseScreenClearCutoffs(raw, "gateway-one")], [
+    ["glob", "9007199254740993"],
+    ["alien", "10"],
+  ]);
+  assert.equal(parseScreenClearCutoffs(raw, "gateway-two").size, 0);
+  assert.equal(parseScreenClearCutoffs("not json", "gateway-one").size, 0);
+});
 
 test("persists screen-clear cycle positions per Gateway and world", () => {
   const state = new Map();

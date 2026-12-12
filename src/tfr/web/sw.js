@@ -1,4 +1,4 @@
-const CACHE_NAME = "tfr-shell-web1-v78";
+const CACHE_NAME = "tfr-shell-web1-v79";
 const NETWORK_TIMEOUT_MS = 5000;
 const SHELL = [
   "/",
