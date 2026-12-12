@@ -93,6 +93,23 @@
       "title": "GatewayReconnectConfig",
       "type": "object"
     },
+    "GatewayTLSConfig": {
+      "additionalProperties": false,
+      "properties": {
+        "tailscale_renewal": {
+          "default": "auto",
+          "enum": [
+            "auto",
+            "on",
+            "off"
+          ],
+          "title": "Tailscale Renewal",
+          "type": "string"
+        }
+      },
+      "title": "GatewayTLSConfig",
+      "type": "object"
+    },
     "LoggingConfig": {
       "additionalProperties": false,
       "properties": {
@@ -973,6 +990,9 @@
       "default": 1,
       "title": "Schema Version",
       "type": "integer"
+    },
+    "tls": {
+      "$ref": "#/$defs/GatewayTLSConfig"
     },
     "ui": {
       "$ref": "#/$defs/UiConfig"

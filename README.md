@@ -465,8 +465,18 @@ Pass `--socket PATH` when the service uses a nondefault Gateway socket. Do not
 use `systemctl restart` when preserving world connections matters; restarting
 the systemd service stops the complete cgroup, including the connector.
 
-For the Gateway's terminal-client TLS port, configure your certificate provider
-to check daily and renew with at least 30 days remaining. After installing the
+The Gateway checks for Tailscale certificate renewal at startup and daily.
+The `tls.tailscale_renewal` setting defaults to `auto`: renewal is only attempted
+when the configured Gateway certificate names this machine's active Tailscale
+hostname. The Gateway account must have permission to run `tailscale cert`.
+Renewed certificates are loaded without disconnecting clients and cached in
+the Gateway's private state directory. `on` reports a non-Tailscale certificate
+as a configuration problem; `off` leaves certificate management to your provider.
+Change the setting under **Browse categories → Tls** in `/config` or with
+`tfr config set tls.tailscale_renewal off --apply` on the Gateway host.
+
+For other certificate providers, configure your provider to check daily and
+renew with at least 30 days remaining. After installing the
 renewed certificate chain and matching private key at the Gateway's configured
 paths, run this as the Gateway service account (or use it as the renewal deploy
 hook):

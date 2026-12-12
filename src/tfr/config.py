@@ -475,6 +475,10 @@ class PluginsConfig(StrictModel):
     state_directory: Path = Path("~/.local/state/tfr/plugins")
 
 
+class GatewayTLSConfig(StrictModel):
+    tailscale_renewal: Literal["auto", "on", "off"] = "auto"
+
+
 class MainConfig(StrictModel):
     schema_url: str | None = Field(default=None, alias="$schema")
     schema_version: Literal[1] = 1
@@ -484,6 +488,7 @@ class MainConfig(StrictModel):
     logging: LoggingConfig = Field(default_factory=LoggingConfig)
     recall: RecallConfig = Field(default_factory=RecallConfig)
     updates: UpdateConfig = Field(default_factory=UpdateConfig)
+    tls: GatewayTLSConfig = Field(default_factory=GatewayTLSConfig)
     web_gateway: WebGatewayConfig = Field(default_factory=WebGatewayConfig)
     managed_settings: ManagedSettingsConfig = Field(default_factory=ManagedSettingsConfig)
     plugins: PluginsConfig = Field(default_factory=PluginsConfig)

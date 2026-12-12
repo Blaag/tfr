@@ -345,6 +345,15 @@ def core_setting_descriptors() -> tuple[SettingDescriptor, ...]:
             restart=RestartRequirement.GATEWAY_RESTART,
         ),
         _setting(
+            "tls.tailscale_renewal",
+            SettingType.STRING,
+            "auto",
+            SettingScope.GATEWAY,
+            GATEWAY,
+            choices=("auto", "on", "off"),
+            restart=RestartRequirement.GATEWAY_RESTART,
+        ),
+        _setting(
             "updates.enabled", SettingType.BOOLEAN, True, SettingScope.GATEWAY, GATEWAY_AND_UI
         ),
         _setting(

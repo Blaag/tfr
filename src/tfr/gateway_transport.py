@@ -163,6 +163,7 @@ class GatewayTLSCertificate:
         self.certificate = certificate
         self.private_key = private_key
         self._current = create_gateway_server_tls_context(certificate, private_key)
+        self.valid_from, self.expires_at = gateway_certificate_validity(certificate)
         self.context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
         self.context.minimum_version = ssl.TLSVersion.TLSv1_2
         self.context.sni_callback = self._select_context
@@ -176,9 +177,14 @@ class GatewayTLSCertificate:
         connection.context = self._current
 
     def reload(self) -> datetime:
-        pem = _read_gateway_certificate(self.certificate)
-        replacement = create_gateway_server_tls_context(self.certificate, self.private_key)
-        if _read_gateway_certificate(self.certificate) != pem:
+        return self.load_replacement(self.certificate, self.private_key)
+
+    def load_replacement(
+        self, certificate: Path | str, private_key: Path | str, *, persist_to: Path | None = None
+    ) -> datetime:
+        pem = _read_gateway_certificate(certificate)
+        replacement = create_gateway_server_tls_context(certificate, private_key)
+        if _read_gateway_certificate(certificate) != pem:
             raise ValueError("Gateway TLS certificate changed during reload; retry after renewal")
         not_before, expires = _certificate_validity(pem)
         now = datetime.now(UTC)
@@ -190,7 +196,11 @@ class GatewayTLSCertificate:
             raise ValueError(
                 f"replacement Gateway TLS certificate is not valid until {not_before.isoformat()}"
             )
+        if persist_to is not None:
+            os.replace(certificate, persist_to)
         self._current = replacement
+        self.valid_from = not_before
+        self.expires_at = expires
         return expires
 
 

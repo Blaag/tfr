@@ -91,11 +91,11 @@ from tfr.gateway_protocol import (
     write_message,
 )
 from tfr.gateway_recovery import build_gateway_recovery
+from tfr.gateway_tls_renewal import load_cached_gateway_tls, maintain_gateway_tls
 from tfr.gateway_transport import (
     DEFAULT_GATEWAY_PORT,
     GatewayTLSCertificate,
     create_gateway_server_tls_context,
-    gateway_certificate_validity,
     load_gateway_token,
     validate_gateway_token,
     validate_tcp_endpoint,
@@ -4549,14 +4549,18 @@ async def run_gateway(
     tcp_auth_token: str | None = None
     tcp_ssl_context: ssl.SSLContext | None = None
     tls_certificate_manager: GatewayTLSCertificate | None = None
+    renewal_mode = bundle.main.tls.tailscale_renewal
+    tls_cache = bundle.main.managed_settings.state_directory / "tailscale-gateway-tls.pem"
     if listen_host is not None:
         validate_tcp_endpoint(listen_host, listen_port)
         if token_file is None or tls_certificate is None or tls_private_key is None:
             raise ValueError("network gateway requires --token-file, --tls-cert, and --tls-key")
         tcp_auth_token = load_gateway_token(token_file)
         tls_certificate_manager = GatewayTLSCertificate(tls_certificate, tls_private_key)
+        if renewal_mode != "off":
+            load_cached_gateway_tls(tls_certificate_manager, tls_cache)
         tcp_ssl_context = tls_certificate_manager.context
-        _, expires = gateway_certificate_validity(tls_certificate)
+        expires = tls_certificate_manager.expires_at
         if expires - datetime.now(UTC) < timedelta(days=30):
             print(
                 f"warning: Gateway TLS certificate expiry: {expires.isoformat()}. "
@@ -4731,8 +4735,18 @@ async def run_gateway(
     loop = asyncio.get_running_loop()
     installed_signals: list[signal.Signals] = []
     restart_requested = False
+    tls_renewal_task: asyncio.Task[None] | None = None
     try:
         await server.start(start_serving=False)
+        if tls_certificate_manager is not None and renewal_mode != "off":
+            tls_renewal_task = asyncio.create_task(
+                maintain_gateway_tls(
+                    tls_certificate_manager,
+                    tls_cache,
+                    required=renewal_mode == "on",
+                ),
+                name="tfr-gateway-tls-renewal",
+            )
         await runtime.start()
         if web_manager is not None:
             await web_manager.start_existing(eager=bundle.main.web_gateway.enabled)
@@ -4791,6 +4805,9 @@ async def run_gateway(
         if requested_restart_stop in done:
             application_restart.set()
     finally:
+        if tls_renewal_task is not None:
+            tls_renewal_task.cancel()
+            await asyncio.gather(tls_renewal_task, return_exceptions=True)
         for handled_signal in installed_signals:
             loop.remove_signal_handler(handled_signal)
         await server.stop()
