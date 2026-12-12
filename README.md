@@ -465,6 +465,27 @@ Pass `--socket PATH` when the service uses a nondefault Gateway socket. Do not
 use `systemctl restart` when preserving world connections matters; restarting
 the systemd service stops the complete cgroup, including the connector.
 
+For the Gateway's terminal-client TLS port, configure your certificate provider
+to check daily and renew with at least 30 days remaining. After installing the
+renewed certificate chain and matching private key at the Gateway's configured
+paths, run this as the Gateway service account (or use it as the renewal deploy
+hook):
+
+```console
+tfr admin reload-tls
+```
+
+This command uses the local Gateway socket and reports the new expiry date.
+Open connections stay connected; new connections get the renewed certificate.
+If the replacement is invalid, the Gateway keeps using the certificate it
+already loaded. Check the configured files with `tfr doctor --profile gateway`
+and the same `--listen-host`, `--token-file`, `--tls-cert`, and `--tls-key`
+options as the Gateway. For a Tailscale hostname, `tailscale cert --min-validity
+720h HOSTNAME` can obtain the renewed pair; use `--cert-file` and `--key-file` to
+stage it before replacing the configured files. Keep the private key mode `0600`
+and owned by the Gateway account. Tailscale Serve's PWA certificate is managed
+separately.
+
 From the bootstrap checkout, a normal update is:
 
 ```console

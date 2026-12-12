@@ -6,6 +6,7 @@ import json
 import ssl
 from collections.abc import Callable
 from dataclasses import replace
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock
@@ -48,6 +49,7 @@ from tfr.gateway_configuration import GatewayConfigurationStore
 from tfr.gateway_profiles import redeem_ui_pairing
 from tfr.gateway_protocol import GatewayProtocolError, event_message, read_message, write_message
 from tfr.gateway_transport import (
+    GatewayTLSCertificate,
     create_gateway_client_tls_context,
     create_gateway_server_tls_context,
 )
@@ -2690,6 +2692,94 @@ async def test_client_connects_to_authenticated_tls_gateway(tmp_path: Path) -> N
     socket_path.parent.rmdir()
 
 
+async def test_gateway_tls_reload_preserves_connections_and_rejects_bad_replacements(
+    tmp_path: Path,
+) -> None:
+    ca = trustme.CA()
+    ca_path = tmp_path / "ca.pem"
+    cert_path = tmp_path / "gateway.pem"
+    key_path = tmp_path / "gateway.key"
+    ca.cert_pem.write_to_path(ca_path)
+
+    def write_pair(certificate: trustme.LeafCert) -> None:
+        certificate.cert_chain_pems[0].write_to_path(cert_path)
+        certificate.private_key_pem.write_to_path(key_path)
+        key_path.chmod(0o600)
+
+    now = datetime.now(UTC)
+    expired = ca.issue_cert("localhost", not_after=now - timedelta(days=1))
+    write_pair(expired)
+    certificate = GatewayTLSCertificate(cert_path, key_path)
+    bus = EventBus()
+    history = EventHistory(bus, {"alpha": 10})
+    history.start()
+    socket_path = Path("/tmp") / f"tfr-tls-reload-{uuid4().hex[:8]}" / "gateway.sock"
+    server = GatewayServer(
+        FakeRuntime(history),  # type: ignore[arg-type]
+        socket_path,
+        tcp_host="127.0.0.1",
+        tcp_port=0,
+        tcp_auth_token="a" * 64,
+        tcp_ssl_context=certificate.context,
+        tls_reload_factory=certificate.reload,
+    )
+    clients = []
+    await server.start()
+    port = int(server.tcp_addresses[0][1])
+
+    async def connect_tcp() -> GatewayClient:
+        client = await GatewayClient.connect_tcp(
+            "127.0.0.1",
+            port,
+            auth_token="a" * 64,
+            tls_context=create_gateway_client_tls_context(ca_path),
+            server_hostname="localhost",
+        )
+        clients.append(client)
+        client.start()
+        return client
+
+    def peer(client: GatewayClient) -> bytes:
+        return client.writer.get_extra_info("ssl_object").getpeercert(binary_form=True)
+
+    try:
+        admin = await GatewayClient.connect(socket_path)
+        clients.append(admin)
+        admin.start()
+        with pytest.raises(GatewayDisconnectedError, match="Gateway certificate expired"):
+            await connect_tcp()
+
+        write_pair(ca.issue_cert("localhost"))
+        await admin.reload_gateway_tls()
+        first = await connect_tcp()
+        old_peer = peer(first)
+        with pytest.raises(ValueError, match="requires the local Gateway socket"):
+            await first.reload_gateway_tls()
+
+        write_pair(ca.issue_cert("localhost"))
+        await admin.reload_gateway_tls()
+        second = await connect_tcp()
+        assert peer(second) != old_peer
+        assert peer(first) == old_peer
+        assert not first.writer.is_closing()
+
+        write_pair(expired)
+        with pytest.raises(ValueError, match="certificate expired"):
+            await admin.reload_gateway_tls()
+        cert_path.write_text("invalid certificate", encoding="utf-8")
+        with pytest.raises(ValueError, match="cannot load gateway TLS"):
+            await admin.reload_gateway_tls()
+        assert peer(await connect_tcp()) == peer(second)
+    finally:
+        for client in clients:
+            await client.stop()
+            await client.event_bus.close()
+        await server.stop()
+        await history.stop()
+        await bus.close()
+        socket_path.parent.rmdir()
+
+
 async def test_authenticated_native_ui_can_administer_gateway_configuration(
     tmp_path: Path,
 ) -> None:
@@ -2882,7 +2972,7 @@ async def test_tls_gateway_does_not_disable_hostname_verification(tmp_path: Path
     )
     await server.start()
     try:
-        with pytest.raises(GatewayDisconnectedError, match="verified gateway connection"):
+        with pytest.raises(GatewayDisconnectedError, match="Hostname mismatch"):
             await GatewayClient.connect_tcp(
                 "127.0.0.1",
                 int(server.tcp_addresses[0][1]),

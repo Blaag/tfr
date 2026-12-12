@@ -4,7 +4,10 @@ import ipaddress
 import os
 import ssl
 import stat
+from datetime import UTC, datetime
 from pathlib import Path
+
+from cryptography import x509
 
 MINIMUM_TOKEN_BYTES = 32
 MAXIMUM_TOKEN_FILE_BYTES = 4_096
@@ -132,6 +135,63 @@ def create_gateway_server_tls_context(
     finally:
         os.close(descriptor)
     return context
+
+
+def _read_gateway_certificate(certificate: Path | str) -> bytes:
+    try:
+        return Path(certificate).expanduser().read_bytes()
+    except OSError as exc:
+        raise ValueError("cannot read the Gateway TLS certificate") from exc
+
+
+def _certificate_validity(pem: bytes) -> tuple[datetime, datetime]:
+    try:
+        leaf = x509.load_pem_x509_certificate(pem)
+    except ValueError as exc:
+        raise ValueError("cannot parse the Gateway TLS certificate") from exc
+    return leaf.not_valid_before_utc, leaf.not_valid_after_utc
+
+
+def gateway_certificate_validity(certificate: Path | str) -> tuple[datetime, datetime]:
+    return _certificate_validity(_read_gateway_certificate(certificate))
+
+
+class GatewayTLSCertificate:
+    """Select the current certificate for each new TLS handshake."""
+
+    def __init__(self, certificate: Path | str, private_key: Path | str) -> None:
+        self.certificate = certificate
+        self.private_key = private_key
+        self._current = create_gateway_server_tls_context(certificate, private_key)
+        self.context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+        self.context.minimum_version = ssl.TLSVersion.TLSv1_2
+        self.context.sni_callback = self._select_context
+
+    def _select_context(
+        self,
+        connection: ssl.SSLObject | ssl.SSLSocket,
+        _hostname: str | None,
+        _context: ssl.SSLContext,
+    ) -> None:
+        connection.context = self._current
+
+    def reload(self) -> datetime:
+        pem = _read_gateway_certificate(self.certificate)
+        replacement = create_gateway_server_tls_context(self.certificate, self.private_key)
+        if _read_gateway_certificate(self.certificate) != pem:
+            raise ValueError("Gateway TLS certificate changed during reload; retry after renewal")
+        not_before, expires = _certificate_validity(pem)
+        now = datetime.now(UTC)
+        if expires <= now:
+            raise ValueError(
+                f"replacement Gateway TLS certificate expired at {expires.isoformat()}"
+            )
+        if not_before > now:
+            raise ValueError(
+                f"replacement Gateway TLS certificate is not valid until {not_before.isoformat()}"
+            )
+        self._current = replacement
+        return expires
 
 
 def create_gateway_client_tls_context(ca_file: Path | str | None = None) -> ssl.SSLContext:
