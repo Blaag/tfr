@@ -20,7 +20,7 @@ import time
 from collections import Counter, deque
 from collections.abc import Awaitable, Callable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, replace
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from types import MappingProxyType
 from typing import Any, Literal
@@ -93,7 +93,9 @@ from tfr.gateway_protocol import (
 from tfr.gateway_recovery import build_gateway_recovery
 from tfr.gateway_transport import (
     DEFAULT_GATEWAY_PORT,
+    GatewayTLSCertificate,
     create_gateway_server_tls_context,
+    gateway_certificate_validity,
     load_gateway_token,
     validate_gateway_token,
     validate_tcp_endpoint,
@@ -1622,6 +1624,7 @@ class GatewayServer:
         ui_settings_notice: Callable[[Mapping[str, bool]], Awaitable[None]] | None = None,
         configuration_notice: Callable[[], Awaitable[None]] | None = None,
         application_restart_factory: Callable[[], Awaitable[None]] | None = None,
+        tls_reload_factory: Callable[[], datetime] | None = None,
         ui_store: UiStore | None = None,
         recovery_export_factory: Callable[[], dict[str, object]] | None = None,
         compatibility_status_factory: Callable[[], dict[str, object]] | None = None,
@@ -1668,6 +1671,7 @@ class GatewayServer:
         self.ui_settings_notice = ui_settings_notice
         self.configuration_notice = configuration_notice
         self.application_restart_factory = application_restart_factory
+        self.tls_reload_factory = tls_reload_factory
         self.ui_store = ui_store
         self.recovery_export_factory = recovery_export_factory
         self.compatibility_status_factory = compatibility_status_factory
@@ -2366,6 +2370,16 @@ class GatewayServer:
                             operation="gateway_restart",
                             event_id=str(request_id),
                         )
+            elif message_type == "gateway_reload_tls":
+                if set(message) != {"type", "protocol", "request_id"}:
+                    raise ValueError("gateway_reload_tls has invalid fields")
+                connection_socket = writer.get_extra_info("socket")
+                if connection_socket is None or connection_socket.family != socket.AF_UNIX:
+                    raise ValueError("TLS reload requires the local Gateway socket")
+                if self.tls_reload_factory is None:
+                    raise ValueError("this Gateway has no TCP TLS certificate to reload")
+                expires = self.tls_reload_factory()
+                result = {"expires_at": expires.isoformat()}
             elif message_type == "configuration_applied":
                 if ui_id is None or self.ui_store is None:
                     raise ValueError("configuration acknowledgement requires a registered UI")
@@ -4534,12 +4548,22 @@ async def run_gateway(
         bundle = runtime.configuration_bundle
     tcp_auth_token: str | None = None
     tcp_ssl_context: ssl.SSLContext | None = None
+    tls_certificate_manager: GatewayTLSCertificate | None = None
     if listen_host is not None:
         validate_tcp_endpoint(listen_host, listen_port)
         if token_file is None or tls_certificate is None or tls_private_key is None:
             raise ValueError("network gateway requires --token-file, --tls-cert, and --tls-key")
         tcp_auth_token = load_gateway_token(token_file)
-        tcp_ssl_context = create_gateway_server_tls_context(tls_certificate, tls_private_key)
+        tls_certificate_manager = GatewayTLSCertificate(tls_certificate, tls_private_key)
+        tcp_ssl_context = tls_certificate_manager.context
+        _, expires = gateway_certificate_validity(tls_certificate)
+        if expires - datetime.now(UTC) < timedelta(days=30):
+            print(
+                f"warning: Gateway TLS certificate expiry: {expires.isoformat()}. "
+                "Renew it and run tfr admin reload-tls.",
+                file=sys.stderr,
+                flush=True,
+            )
     ui_store = UiStore(bundle.main.managed_settings.state_directory)
     web_manager = None
     if bundle.main.web_gateway.mode != "disabled":
@@ -4694,6 +4718,7 @@ async def run_gateway(
             web_manager.notify_configuration if web_manager is not None else None
         ),
         application_restart_factory=lambda: request_gateway_restart(connector_path),
+        tls_reload_factory=tls_certificate_manager.reload if tls_certificate_manager else None,
         ui_store=ui_store,
         recovery_export_factory=recovery_export_factory,
         compatibility_status_factory=compatibility_status_factory,

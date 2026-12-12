@@ -703,7 +703,27 @@ class GatewayClient:
                 server_hostname=server_hostname or host,
                 limit=MAX_MESSAGE_BYTES,
             )
-        except (ConnectionError, OSError) as exc:
+        except ssl.SSLCertVerificationError as exc:
+            tls_name = server_hostname or host
+            if exc.verify_code == 10:
+                detail = "Gateway certificate expired; renew it on the Gateway host"
+            else:
+                detail = f"Gateway certificate verification failed: {exc.verify_message}"
+            raise GatewayDisconnectedError(
+                f"{host}:{port} (TLS name {tls_name}): {detail}"
+            ) from exc
+        except ConnectionRefusedError as exc:
+            raise GatewayDisconnectedError(f"Gateway connection refused at {host}:{port}") from exc
+        except socket.gaierror as exc:
+            raise GatewayDisconnectedError(f"Cannot resolve Gateway hostname {host!r}") from exc
+        except TimeoutError as exc:
+            raise GatewayDisconnectedError(f"Gateway {host}:{port} timed out") from exc
+        except ssl.SSLError as exc:
+            detail = exc.reason or "TLS handshake failed"
+            raise GatewayDisconnectedError(
+                f"Gateway TLS handshake failed at {host}:{port}: {detail}"
+            ) from exc
+        except OSError as exc:
             raise GatewayDisconnectedError(
                 f"cannot establish a verified gateway connection to {host}:{port}"
             ) from exc
@@ -1234,6 +1254,16 @@ class GatewayClient:
         if not isinstance(result, dict) or result.get("restarting") is not True:
             raise GatewayProtocolError("Gateway restart response is invalid")
         return result
+
+    async def reload_gateway_tls(self) -> str:
+        request_id = uuid4()
+        result = await self._request(
+            {"type": "gateway_reload_tls", "request_id": str(request_id)}, request_id
+        )
+        expires = result.get("expires_at") if result is not None else None
+        if not isinstance(expires, str):
+            raise GatewayProtocolError("Gateway TLS reload response is invalid")
+        return expires
 
     async def config_list(self, filter_value: str | None = None) -> list[dict[str, object]]:
         request_id = uuid4()
@@ -3390,11 +3420,7 @@ async def run_gateway_ui(
             ):
                 raise
             await asyncio.sleep(1)
-    if (
-        isinstance(client, GatewayClient)
-        and gateway_host is not None
-        and gateway_profiles is None
-    ):
+    if isinstance(client, GatewayClient) and gateway_host is not None and gateway_profiles is None:
         resolved_ui_id = connection_options["client_id"]
         if not isinstance(resolved_ui_id, UUID):  # pragma: no cover
             raise ValueError("resolved UI identity is invalid")

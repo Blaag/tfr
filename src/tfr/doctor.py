@@ -4,6 +4,7 @@ import json
 import os
 import shutil
 import stat
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Literal
 
@@ -21,6 +22,7 @@ from tfr.gateway_client import GatewayClient
 from tfr.gateway_transport import (
     create_gateway_client_tls_context,
     create_gateway_server_tls_context,
+    gateway_certificate_validity,
     load_gateway_token,
     validate_tcp_endpoint,
 )
@@ -196,12 +198,23 @@ async def run_doctor(
                 validate_tcp_endpoint(listen_host, listen_port)
                 load_gateway_token(token_file)
                 create_gateway_server_tls_context(tls_certificate, tls_private_key)
+                not_before, expires = gateway_certificate_validity(tls_certificate)
             except (OSError, ValueError) as exc:
                 doctor.fail(f"Gateway network configuration is invalid: {exc}")
             else:
-                doctor.ok(
-                    f"Gateway TLS listener configuration is valid for {listen_host}:{listen_port}"
-                )
+                now = datetime.now(UTC)
+                if expires <= now:
+                    doctor.fail(f"Gateway TLS certificate expired at {expires.isoformat()}")
+                elif not_before > now:
+                    doctor.fail(
+                        f"Gateway TLS certificate is not valid until {not_before.isoformat()}"
+                    )
+                elif expires - now < timedelta(days=30):
+                    doctor.warning(
+                        f"Gateway TLS certificate expires at {expires.isoformat()}; renew it"
+                    )
+                else:
+                    doctor.ok(f"Gateway TLS certificate expires at {expires.isoformat()}")
             doctor.check_private_file(token_file.expanduser(), "gateway token")
             doctor.check_private_file(tls_private_key.expanduser(), "Gateway TLS private key")
         try:
