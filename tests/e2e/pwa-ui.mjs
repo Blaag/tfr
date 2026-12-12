@@ -861,6 +861,8 @@ try {
   );
   await page.locator("#paste-cancel").click();
 
+  await page.locator("#screen-clear-handle").evaluate((handle) => handle.click());
+  await page.waitForFunction(() => document.querySelectorAll("#event-list .event").length === 0);
   await page.evaluate(() => {
     sessionStorage.setItem("tfr.updateDrafts", JSON.stringify([["dev-local", "restored update draft"]]));
     localStorage.setItem("tfr.testColdWorldActivity", "yes");
@@ -871,6 +873,26 @@ try {
   assert.equal(await page.evaluate(() => sessionStorage.getItem("tfr.updateDrafts")), null);
   await page.waitForFunction(() => document.querySelectorAll("#world-activity .unread").length === 1);
   assert.match(await page.locator("#world-activity").getAttribute("aria-label"), /1 unread message/);
+  assert.equal(await page.locator("#event-list .event").count(), 0);
+  assert.equal(await page.locator("#screen-clear-handle").getAttribute("aria-label"), "Restore cleared output");
+  await page.evaluate(() => window.__fakeSocket.message({
+    type: "event",
+    protocol: 1,
+    cursor: "9001",
+    event: {
+      id: "new-after-clear",
+      timestamp: new Date().toISOString(),
+      world: "dev-local",
+      direction: "inbound",
+      kind: "raw_output",
+      text: "New output after the clear",
+    },
+  }));
+  await page.getByText("New output after the clear", { exact: true }).waitFor();
+  assert.equal(await page.locator("#event-list .event").count(), 1);
+  await page.locator("#screen-clear-handle").evaluate((handle) => handle.click());
+  await page.waitForFunction(() => document.querySelectorAll("#event-list .event").length > 1);
+  assert.equal(await page.evaluate(() => localStorage.getItem("tfr.screenClearCutoffs")), null);
 
   const unpairedContext = await browser.newContext({
     viewport: { width: 390, height: 844 },

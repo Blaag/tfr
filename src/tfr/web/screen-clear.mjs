@@ -1,3 +1,5 @@
+import { cursorIsAfter } from "./world-read-state.mjs";
+
 const DEFAULT_EFFECTS = Object.freeze([
   { name: "water_ripple", duration_ms: 3000, frames_per_second: 24 },
   { name: "doom_fire", duration_ms: 3200, frames_per_second: 24 },
@@ -111,10 +113,9 @@ export function selectScreenClearEffect(config, previous = null, random = Math.r
   return validated.effects[(previousIndex + 1) % validated.effects.length];
 }
 
-export function eventsAfterClearCutoff(events, cutoffId) {
-  if (!cutoffId) return events;
-  const cutoff = events.findIndex((event) => event.id === cutoffId);
-  return cutoff < 0 ? events : events.slice(cutoff + 1);
+export function eventsAfterClearCutoff(events, cutoffCursor) {
+  if (!cutoffCursor) return events;
+  return events.filter((event) => cursorIsAfter(event.cursor, cutoffCursor));
 }
 
 export function isRestoreSwipe(start, end, atTop) {

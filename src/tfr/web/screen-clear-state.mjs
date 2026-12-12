@@ -1,7 +1,37 @@
+import { cursorIsAfter } from "./world-read-state.mjs";
+
 const MAX_GATEWAYS = 8;
 const MAX_WORLDS = 64;
 const IDENTIFIER = /^[\p{L}\p{N}_.:@ -]{1,128}$/u;
 const EFFECT = /^[a-z0-9_]{1,64}$/;
+
+function validCutoff([world, cursor]) {
+  return typeof world === "string" && world.length > 0 && world.length <= 200
+    && cursorIsAfter(cursor, "0");
+}
+
+export function parseScreenClearCutoffs(raw, gatewayId) {
+  if (!gatewayId) return new Map();
+  try {
+    const value = JSON.parse(raw);
+    if (value?.version === 1 && value.gateway_id === gatewayId && Array.isArray(value.worlds)) {
+      return new Map(value.worlds.slice(0, MAX_WORLDS).filter(
+        (entry) => Array.isArray(entry) && entry.length === 2 && validCutoff(entry),
+      ));
+    }
+  } catch {
+    // A missing or invalid record is equivalent to a transcript that was never cleared.
+  }
+  return new Map();
+}
+
+export function serializeScreenClearCutoffs(gatewayId, worlds) {
+  return JSON.stringify({
+    version: 1,
+    gateway_id: gatewayId,
+    worlds: [...worlds].slice(-MAX_WORLDS).filter(validCutoff),
+  });
+}
 
 export function parseScreenClearState(raw) {
   try {

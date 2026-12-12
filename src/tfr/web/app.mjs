@@ -62,8 +62,10 @@ import {
 } from "./screen-clear.mjs";
 import {
   effectsForGateway,
+  parseScreenClearCutoffs,
   parseScreenClearState,
   recordScreenClearEffect,
+  serializeScreenClearCutoffs,
   serializeScreenClearState,
 } from "./screen-clear-state.mjs";
 import {
@@ -103,6 +105,7 @@ const MIN_TEXT_SIZE = -2;
 const MAX_TEXT_SIZE = 4;
 const SCREEN_CLEAR_PULL_DISTANCE = 64;
 const SCREEN_CLEAR_STATE_KEY = "tfr.screenClearEffects";
+const SCREEN_CLEAR_CUTOFFS_KEY = "tfr.screenClearCutoffs";
 const WORLD_READ_STATE_KEY = "tfr.worldReadState";
 const storedScreenClearGateways = parseScreenClearState(readStorage(SCREEN_CLEAR_STATE_KEY));
 const storedGatewayId = readStorage("tfr.gatewayId");
@@ -266,7 +269,7 @@ const state = {
   speakingStreaksEnabled: true,
   effectDemos: [],
   screenClearConfig: validatedScreenClearConfig(null),
-  screenClearCutoffs: new Map(),
+  screenClearCutoffs: parseScreenClearCutoffs(readStorage(SCREEN_CLEAR_CUTOFFS_KEY), storedGatewayId),
   screenClearGateways: storedScreenClearGateways,
   lastScreenClearEffects: effectsForGateway(storedScreenClearGateways, storedGatewayId),
   paste: null,
@@ -1512,6 +1515,14 @@ function screenClearEvents(world = state.selectedWorld) {
   return eventsAfterClearCutoff(events, state.screenClearCutoffs.get(world));
 }
 
+function persistScreenClearCutoffs() {
+  if (state.gatewayId && state.screenClearCutoffs.size) {
+    safeStore(SCREEN_CLEAR_CUTOFFS_KEY, serializeScreenClearCutoffs(state.gatewayId, state.screenClearCutoffs));
+  } else {
+    safeRemove(SCREEN_CLEAR_CUTOFFS_KEY);
+  }
+}
+
 function showScreenRestoreHint() {
   try {
     if (sessionStorage.getItem("tfr.screenClearRestoreHintShown")) return;
@@ -1531,7 +1542,7 @@ function clearSelectedScreen() {
   if (!world || !readingState(world).atLive) return;
   const visibleEvents = screenClearEvents(world);
   const cutoff = visibleEvents.at(-1);
-  if (!cutoff) return;
+  if (!cutoff || !cursorIsAfter(cutoff.cursor, "0")) return;
   const cells = captureTranscriptCells(elements.eventList, elements.transcript);
   const animationsEnabled = motionAllowsAnimation(
     elements.motionPreference.value,
@@ -1550,7 +1561,9 @@ function clearSelectedScreen() {
       effect.name,
     )) safeStore(SCREEN_CLEAR_STATE_KEY, serializeScreenClearState(state.screenClearGateways));
   }
-  state.screenClearCutoffs.set(world, cutoff.id);
+  state.screenClearCutoffs.delete(world);
+  state.screenClearCutoffs.set(world, cutoff.cursor);
+  persistScreenClearCutoffs();
   cancelScreenClearAnimation();
   renderTranscript({ scrollToLive: true });
   showScreenRestoreHint();
@@ -1573,6 +1586,7 @@ function restoreSelectedScreen() {
   const world = state.selectedWorld;
   if (!world || !state.screenClearCutoffs.has(world)) return false;
   state.screenClearCutoffs.delete(world);
+  persistScreenClearCutoffs();
   cancelScreenClearAnimation();
   renderTranscript({ scrollToLive: true });
   if (
@@ -1777,6 +1791,7 @@ function addEvent(message) {
   } else {
     event.combo = null;
   }
+  event.cursor = message.cursor;
   events.push(event);
   eventIds.add(event.id);
   let evicted = false;
@@ -1835,6 +1850,7 @@ function resetGatewayState() {
   state.shownHistoryNotices.clear();
   state.comboStreaks.clear();
   state.screenClearCutoffs.clear();
+  persistScreenClearCutoffs();
   state.cursor = null;
   safeRemove("tfr.cursor");
   clearWorldReadState();
