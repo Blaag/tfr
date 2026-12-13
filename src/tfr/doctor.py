@@ -19,10 +19,10 @@ from tfr.config import (
 )
 from tfr.executables import find_uv as _find_uv
 from tfr.gateway_client import GatewayClient
+from tfr.gateway_tls_renewal import load_cached_gateway_tls
 from tfr.gateway_transport import (
+    GatewayTLSCertificate,
     create_gateway_client_tls_context,
-    create_gateway_server_tls_context,
-    gateway_certificate_validity,
     load_gateway_token,
     validate_tcp_endpoint,
 )
@@ -197,12 +197,17 @@ async def run_doctor(
             try:
                 validate_tcp_endpoint(listen_host, listen_port)
                 load_gateway_token(token_file)
-                create_gateway_server_tls_context(tls_certificate, tls_private_key)
-                not_before, expires = gateway_certificate_validity(tls_certificate)
+                manager = GatewayTLSCertificate(tls_certificate, tls_private_key)
+                _, mode = store.get("tls.tailscale_renewal", scope="gateway")
+                if mode != "off":
+                    load_cached_gateway_tls(
+                        manager, bootstrap.state_directory / "tailscale-gateway-tls.pem"
+                    )
             except (OSError, ValueError) as exc:
                 doctor.fail(f"Gateway network configuration is invalid: {exc}")
             else:
                 now = datetime.now(UTC)
+                not_before, expires = manager.valid_from, manager.expires_at
                 if expires <= now:
                     doctor.fail(f"Gateway TLS certificate expired at {expires.isoformat()}")
                 elif not_before > now:

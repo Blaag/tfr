@@ -311,6 +311,7 @@ async def test_mouse_mode_defaults_to_tfr_and_can_be_changed(
 
     text = fragment_list_to_text(tui.active_view.display.formatted_text())
     assert "Mouse mode: auto (terminal; mosh-server detected)" in text
+    assert "/config set ui.mouse_mode auto --scope ui" in text
 
 
 def test_gateway_mouse_mode_update_applies_live(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -2450,7 +2451,10 @@ async def test_releases_error_is_reconnect_aware() -> None:
     assert "gateway client is not running" not in text
 
 
-async def test_config_migration_commands_submit_choose_apply_and_report_status() -> None:
+@pytest.mark.parametrize("use_picker", [False, True])
+async def test_config_migration_commands_submit_choose_apply_and_report_status(
+    use_picker: bool,
+) -> None:
     tui = make_tui()
     preview = {
         "base_revision": 4,
@@ -2467,7 +2471,8 @@ async def test_config_migration_commands_submit_choose_apply_and_report_status()
                         ],
                     },
                     {
-                        "ui_name": "Laptop Terminal",
+                        "ui_id": "terminal-id",
+                        "ui_name": "Laptop · Terminal",
                         "value": [{"speaker": "Barnaby", "effect": "comet"}],
                     },
                 ],
@@ -2478,7 +2483,9 @@ async def test_config_migration_commands_submit_choose_apply_and_report_status()
     runtime = SimpleNamespace(
         config_migrate=AsyncMock(return_value=preview),
         config_migration_preview=AsyncMock(
-            return_value={**preview, "conflicts": [], "accepted": [{}]}
+            side_effect=[preview, {**preview, "conflicts": [], "accepted": [{}]}]
+            if use_picker
+            else [{**preview, "conflicts": [], "accepted": [{}]}]
         ),
         config_status=AsyncMock(return_value={"revision": 4}),
         config_migration_apply=AsyncMock(
@@ -2505,22 +2512,39 @@ async def test_config_migration_commands_submit_choose_apply_and_report_status()
     assert "Migration needs a decision (1 remaining). Nothing changed." in conflict_text
     assert "plugins.config.speaker_effects.rules" in conflict_text
     assert "2 speaker rules: Blood — Shimmer, Jarin — Rainbow Wave" in conflict_text
-    assert "Laptop Terminal" in conflict_text
-    assert "migrate choose" in conflict_text
+    assert "Laptop · Terminal" in conflict_text
+    assert "migrate resolve" in conflict_text
     assert "migrate skip" in conflict_text
     assert '"effect"' not in conflict_text
-    await tui._handle_client_command(
-        "alpha", "/config migrate choose plugins.config.speaker_effects.rules Gateway"
-    )
+    if use_picker:
+        runtime.config_list = AsyncMock(
+            return_value=[{"key": "ui.mouse_mode", "type": "string", "scope": "ui"}]
+        )
+        picker = AsyncMock(side_effect=["migrate", "terminal-id"])
+        tui._settings_choice = picker
+        await tui._handle_client_command("alpha", "/config")
+        assert ("migrate", "Resolve legacy configuration migration") in (
+            picker.await_args_list[0].kwargs["values"]
+        )
+        assert ("terminal-id", "Laptop · Terminal: 1 speaker rules: Barnaby — Comet") in (
+            picker.await_args.kwargs["values"]
+        )
+        runtime.config_migration_apply.assert_not_awaited()
+        selected_source = "terminal-id"
+    else:
+        await tui._handle_client_command(
+            "alpha", "/config migrate choose plugins.config.speaker_effects.rules Gateway"
+        )
+        selected_source = "Gateway"
     await tui._handle_client_command("alpha", "/config migrate apply")
     await tui._handle_client_command("alpha", "/config migration-status")
 
     runtime.config_migration_preview.assert_awaited_with(
-        {"plugins.config.speaker_effects.rules": "Gateway"}
+        {"plugins.config.speaker_effects.rules": selected_source}
     )
     runtime.config_migration_apply.assert_awaited_with(
         expected_revision=4,
-        choices={"plugins.config.speaker_effects.rules": "Gateway"},
+        choices={"plugins.config.speaker_effects.rules": selected_source},
         confirm=True,
     )
     text = "\n".join(fragment_list_to_text(row) for row in tui.active_view.display.rows)
