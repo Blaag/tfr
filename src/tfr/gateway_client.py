@@ -3703,8 +3703,8 @@ async def run_gateway_ui(
             migration_notice = (
                 "TFR submitted the detected legacy configuration to the Gateway. "
                 + (
-                    f"{conflict_count} decision(s) are required; review them with "
-                    "/config migrate preview."
+                    f"{conflict_count} decision(s) are required. Choose with your keyboard: "
+                    "/config migrate resolve."
                     if conflict_count
                     else "Review the prepared import with /config migrate preview, then apply it "
                     "with /config migrate apply."

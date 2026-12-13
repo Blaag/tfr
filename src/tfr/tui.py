@@ -6224,20 +6224,26 @@ class TfrTui:
         last_category: str | None = None
         last_setting: dict[str, str] = {}
         last_search_setting: str | None = None
+        operations: list[tuple[str, object]] = [
+            ("browse", "Browse categories"),
+            ("search", "Search settings"),
+            ("undo", "Undo latest change"),
+        ]
+        if hasattr(self.service_runtime, "config_migration_preview"):
+            operations.append(("migrate", "Resolve legacy configuration migration"))
         while True:
             operation = await self._settings_choice(
                 title="TFR Settings",
-                text="Browse, search, or undo Gateway-managed configuration.",
-                values=[
-                    ("browse", "Browse categories"),
-                    ("search", "Search settings"),
-                    ("undo", "Undo latest change"),
-                ],
+                text="Manage Gateway configuration.",
+                values=operations,
                 default=last_operation,
             )
             if operation is None:
                 return
             last_operation = operation
+            if operation == "migrate":
+                await self._handle_config_command(alias, ["migrate", "resolve"])
+                return
             if operation == "undo":
                 status = await self.service_runtime.config_status()
                 preview = await self.service_runtime.config_undo(
@@ -6591,7 +6597,7 @@ class TfrTui:
                 choices = getattr(self, "_migration_choices", {})
                 if subcommand == "submit" and len(parameters) in {1, 2}:
                     preview = await self.service_runtime.config_migrate()
-                elif subcommand == "preview" and len(parameters) == 2:
+                elif subcommand in {"preview", "resolve"} and len(parameters) == 2:
                     preview = await self.service_runtime.config_migration_preview(choices)
                 elif subcommand == "choose" and len(parameters) >= 4:
                     choices[parameters[2]] = " ".join(parameters[3:])
@@ -6636,38 +6642,55 @@ class TfrTui:
                 else:
                     self.add_notice(
                         alias,
-                        "Usage: /config migrate [submit|preview|choose KEY UI|skip KEY|"
+                        "Usage: /config migrate [submit|preview|resolve|choose KEY UI|skip KEY|"
                         "rename KEY UI NEW-NAME|"
                         "apply]",
                     )
                     return
-                conflicts = [
+                while conflicts := [
                     item for item in preview.get("conflicts", []) if isinstance(item, dict)
-                ]
-                if conflicts:
+                ]:
                     conflict = conflicts[0]
                     key = str(conflict.get("key"))
-                    lines = [
-                        f"Migration needs a decision ({len(conflicts)} remaining). "
-                        "Nothing changed.",
-                        "",
-                        f"{setting_label(key)} ({key})",
-                        "Choose one complete value:",
-                    ]
+                    title = f"{setting_label(key)} ({key})"
+                    message = (
+                        f"Migration needs a decision ({len(conflicts)} remaining). Nothing changed."
+                    )
+                    options: list[tuple[str, object]] = []
                     for candidate in conflict.get("candidates", []):
                         if not isinstance(candidate, dict):
                             continue
                         name = str(candidate.get("ui_name"))
                         summary = self._migration_value_summary(key, candidate.get("value"))
-                        lines.extend(
-                            [
-                                f"  {name}: {summary}",
-                                f"    /config migrate choose {key} {shlex.quote(name)}",
-                            ]
+                        options.append((str(candidate.get("ui_id") or name), f"{name}: {summary}"))
+                    if subcommand != "resolve":
+                        self.add_notice(
+                            alias,
+                            "\n".join(
+                                [
+                                    message,
+                                    "",
+                                    title,
+                                    *(f"  {label}" for _, label in options),
+                                    "Choose with your keyboard: /config migrate resolve",
+                                    f"Keep unchanged: /config migrate skip {key}",
+                                ]
+                            ),
                         )
-                    lines.extend(("  Keep unchanged:", f"    /config migrate skip {key}"))
-                    self.add_notice(alias, "\n".join(lines))
-                    return
+                        return
+                    selection = await self._settings_choice(
+                        title="Resolve configuration migration",
+                        text=f"{message}\n{title}",
+                        values=[("skip", "Keep unchanged"), *options],
+                        default="skip",
+                    )
+                    if selection is None:
+                        return
+                    proposed_choices = {**choices, key: selection}
+                    preview = await self.service_runtime.config_migration_preview(proposed_choices)
+                    if conflict in preview.get("conflicts", []):
+                        raise ValueError(f"the selected source did not resolve {key}; try again")
+                    choices = self._migration_choices = proposed_choices
                 problems = [
                     item
                     for item in preview.get("skipped", [])
@@ -6874,7 +6897,12 @@ class TfrTui:
                 return
             summary = await self.service_runtime.config_summary()
         except (ConnectionError, OSError, RuntimeError, ValueError) as exc:
-            self.add_notice(alias, f"Configuration inventory failed: {exc}")
+            context = {
+                "migrate": "Configuration migration failed",
+                "set": "Could not save configuration",
+                "reset": "Could not reset configuration",
+            }.get(action, "Configuration inventory failed")
+            self.add_notice(alias, f"{context}: {exc}")
             return
         sources = summary.get("sources", {})
         scopes = summary.get("scopes", {})
@@ -8023,7 +8051,7 @@ class TfrTui:
             + (
                 "saved on this device"
                 if self.local_ui_settings is not None
-                else "temporary; use /config set ui.mouse_mode VALUE --scope ui to save"
+                else f"temporary. To save:\n/config set ui.mouse_mode {self.mouse_mode} --scope ui"
             ),
         )
 
